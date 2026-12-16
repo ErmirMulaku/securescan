@@ -1,0 +1,31 @@
+# SecureScan
+
+A Vue 3 web app that grades a website's security headers and reads `npm audit` reports.
+
+- `web/`: Vue 3 + Vite + TypeScript (Vue Router, Pinia, Axios)
+- `api/`: NestJS + Prisma (PostgreSQL 16)
+
+## Getting started
+
+Requires Node 22 (`nvm use`) and Docker.
+
+```sh
+cp .env.example .env            # database credentials for docker compose
+cp api/.env.example api/.env    # DATABASE_URL must match the credentials above
+npm install
+docker compose up -d            # PostgreSQL on 127.0.0.1:5432
+npm run dev                     # web on http://localhost:5173, API on http://127.0.0.1:3000
+```
+
+Open http://localhost:5173: the home page shows **API connected**.
+
+## Commands
+
+| Command                | What it does                                                             |
+| ---------------------- | ------------------------------------------------------------------------ |
+| `docker compose up -d` | Start PostgreSQL                                                         |
+| `npm run dev`          | Start web and API together                                               |
+| `npm run lint`         | Lint and format-check both apps                                          |
+| `npm test`             | Run all unit tests (no database needed)                                  |
+| `npm run test:e2e`     | API tests against PostgreSQL + Playwright (needs `docker compose up -d`) |
+| `npm run format`       | Format everything with Prettier                                          |

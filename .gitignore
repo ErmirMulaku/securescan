@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+dist/
+dist-ssr/
+coverage/
+*.tsbuildinfo
+.eslintcache
+
+# Secrets: every .env file stays out of git, only the examples are committed
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Test output
+test-results/
+playwright-report/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Prisma client, recreated by `npm install` (postinstall: prisma generate)
+api/src/generated/
