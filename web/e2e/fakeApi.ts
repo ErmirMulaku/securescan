@@ -40,6 +40,57 @@ export async function useFakeApi(page: Page) {
     return route.fulfill({ status: 204 })
   })
 
+  // Scans: kept in memory. Private addresses are refused like the real SSRF guard would.
+  const scans: Record<string, unknown>[] = []
+  // A function, not a glob: '**/api/scans**' would also catch Vite's /src/api/scans.ts module
+  await page.route(
+    (url) => url.pathname.startsWith('/api/scans'),
+    async (route) => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      if (!session) return route.fulfill({ status: 401, json: { message: 'Not signed in' } })
+
+      if (request.method() === 'POST') {
+        const { url } = request.postDataJSON() as { url: string }
+        if (/localhost|127\.|169\.254\.|10\./.test(url)) {
+          return route.fulfill({ status: 400, json: { message: 'This address is not allowed' } })
+        }
+        const scan = {
+          id: `scan-${scans.length + 1}`,
+          url,
+          finalUrl: url,
+          score: 35,
+          grade: 'F',
+          createdAt: new Date().toISOString(),
+          results: [
+            {
+              id: 'version-disclosure',
+              label: 'Server version',
+              status: 'warn',
+              points: -5,
+              maxPoints: 0,
+              value: '<script>window.__xss = true</script>',
+              explanation: 'The server reveals its software version.',
+              fixTip: 'Hide version numbers.',
+            },
+          ],
+        }
+        scans.unshift(scan)
+        return route.fulfill({ status: 201, json: scan })
+      }
+
+      const id = path.split('/api/scans/')[1]
+      if (id) {
+        const scan = scans.find((item) => item.id === id)
+        return scan
+          ? route.fulfill({ json: scan })
+          : route.fulfill({ status: 404, json: { message: 'Scan not found' } })
+      }
+      const items = scans.map(({ results: _results, ...summary }) => summary)
+      return route.fulfill({ json: { items, page: 1, pageSize: 10, total: items.length } })
+    },
+  )
+
   return { csrfHeaders }
 }
 

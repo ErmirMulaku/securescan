@@ -23,6 +23,7 @@ model User {
   role         Role      @default(MEMBER)
   createdAt    DateTime  @default(now())
   sessions     Session[]
+  scans        Scan[]
 }
 
 model Session {
@@ -37,4 +38,21 @@ model Session {
   expiresAt  DateTime
 
   @@index([userId])
+}
+
+model Scan {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // What the user typed, and where the redirects ended
+  url       String
+  finalUrl  String
+  score     Int
+  grade     String
+  // One entry per check (see src/scanner/grader.ts, CheckResult)
+  results   Json
+  createdAt DateTime @default(now())
+
+  // "This user's scans, newest first" is the main query
+  @@index([userId, createdAt(sort: Desc)])
 }

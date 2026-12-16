@@ -3,6 +3,7 @@ import { computed, ref, useId } from 'vue'
 
 const MAX_URL_LENGTH = 2048
 
+const props = defineProps<{ busy?: boolean }>()
 const emit = defineEmits<{ submit: [url: string] }>()
 
 const url = ref('')
@@ -40,6 +41,8 @@ const showError = computed(
 )
 
 function onSubmit(): void {
+  // A second click while a scan runs would start a second scan
+  if (props.busy) return
   submitted.value = true
   if (error.value !== null) return
   emit('submit', url.value.trim())
@@ -47,7 +50,7 @@ function onSubmit(): void {
 </script>
 
 <template>
-  <form class="scan-form" novalidate @submit.prevent="onSubmit">
+  <form class="scan-form" novalidate :aria-busy="busy" @submit.prevent="onSubmit">
     <label :for="inputId">Website URL</label>
     <div class="row">
       <input
@@ -61,7 +64,9 @@ function onSubmit(): void {
         :aria-describedby="showError ? errorId : undefined"
         @blur="touched = true"
       />
-      <button type="submit" class="button primary">Scan</button>
+      <button type="submit" class="button primary" :disabled="busy">
+        {{ busy ? 'Scanning…' : 'Scan' }}
+      </button>
     </div>
     <p v-if="showError" :id="errorId" class="field-error" role="alert">{{ error }}</p>
   </form>

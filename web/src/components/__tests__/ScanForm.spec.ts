@@ -52,4 +52,13 @@ describe('ScanForm', () => {
     const wrapper = mount(ScanForm)
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
+
+  it('while busy: the button is disabled and says "Scanning…", and submit is ignored', async () => {
+    const wrapper = mount(ScanForm, { props: { busy: true } })
+    await wrapper.get('input').setValue('https://example.com')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.get('button').text()).toBe('Scanning…')
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  })
 })

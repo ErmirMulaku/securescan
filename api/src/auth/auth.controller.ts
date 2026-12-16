@@ -1,7 +1,7 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res, UseGuards } from '@nestjs/common'
-import { SkipThrottle, ThrottlerGuard } from '@nestjs/throttler'
+import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common'
 import type { Request, Response } from 'express'
 import { ENV, type Env } from '../config/env.js'
+import { RateLimit } from '../common/rate-limit.js'
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js'
 import { type LoginBody, loginSchema, type RegisterBody, registerSchema } from './auth.schemas.js'
 import { AuthService } from './auth.service.js'
@@ -20,21 +20,19 @@ export class AuthController {
     @Inject(ENV) private readonly env: Env,
   ) {}
 
-  // 3 per hour per IP (the "register" limit in AuthModule)
+  // 3 per hour per IP (see common/rate-limit.ts)
   @Public()
   @Post('register')
-  @UseGuards(ThrottlerGuard)
-  @SkipThrottle({ login: true })
+  @RateLimit('register')
   register(@Body(new ZodValidationPipe(registerSchema)) body: RegisterBody): Promise<PublicUser> {
     return this.auth.register(body.email, body.password)
   }
 
-  // 5 per minute per IP (the "login" limit in AuthModule)
+  // 5 per minute per IP (see common/rate-limit.ts)
   @Public()
   @Post('login')
   @HttpCode(200)
-  @UseGuards(ThrottlerGuard)
-  @SkipThrottle({ register: true })
+  @RateLimit('login')
   async login(
     @Body(new ZodValidationPipe(loginSchema)) body: LoginBody,
     @Req() request: Request,

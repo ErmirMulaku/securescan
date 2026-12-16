@@ -20,9 +20,6 @@ test('every page opens from the menu (admin)', async ({ page }) => {
     await menu.getByRole('link', { name: link }).click()
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(heading)
   }
-
-  await page.getByRole('link', { name: 'https://example.com' }).click()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scan result')
 })
 
 test('a member does not see the Admin link, and /admin sends them back to /', async ({ page }) => {
@@ -71,7 +68,9 @@ test('on a narrow window the side menu becomes a top menu', async ({ page }) => 
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('New scan')
 })
 
-test('the scan form refuses javascript: and opens a result for a valid URL', async ({ page }) => {
+test('the scan form refuses javascript:, scans a valid URL and shows it on the dashboard', async ({
+  page,
+}) => {
   await signIn(page, 'member@example.com')
   await page
     .getByRole('navigation', { name: 'Main' })
@@ -85,6 +84,29 @@ test('the scan form refuses javascript: and opens a result for a valid URL', asy
   await page.getByLabel('Website URL').fill('https://example.com')
   await page.getByRole('button', { name: 'Scan' }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scan result')
+
+  // The site's malicious header value is on screen as text, and its script never ran
+  await expect(page.getByText('<script>window.__xss = true</script>')).toBeVisible()
+  expect(await page.evaluate(() => (window as { __xss?: boolean }).__xss)).toBeUndefined()
+
+  // The new scan is on the dashboard and opens again from there
+  await page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('link', { name: 'Dashboard' })
+    .click()
+  await page.getByRole('link', { name: 'https://example.com' }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scan result')
+})
+
+test('a private address is refused with a clear message', async ({ page }) => {
+  await signIn(page, 'member@example.com')
+  await page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('link', { name: 'New scan' })
+    .click()
+  await page.getByLabel('Website URL').fill('http://169.254.169.254')
+  await page.getByRole('button', { name: 'Scan' }).click()
+  await expect(page.getByRole('alert')).toContainText('This address is not allowed')
 })
 
 test('a wrong password shows the generic message', async ({ page }) => {
