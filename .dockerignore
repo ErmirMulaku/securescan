@@ -1,0 +1,19 @@
+# Only source and package files go into the image build. Secrets, dependencies and history stay out.
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+.git
+.github
+docs
+*.md
+**/test
+**/e2e
+**/__tests__
+**/*.spec.ts
+**/coverage
+**/playwright-report
+**/test-results
+**/.eslintcache
+**/.vscode
+api/src/generated

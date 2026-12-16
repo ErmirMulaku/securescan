@@ -23,7 +23,7 @@ describe('GET /api/health', () => {
   it('returns 503 and db "down" when PostgreSQL is unreachable', async () => {
     // Port 1 on loopback has nothing listening, so the connection is refused straight away
     app = await createApp(
-      parseEnv({ DATABASE_URL: 'postgresql://user:pw@127.0.0.1:1/db', PORT: '3000' }),
+      parseEnv({ ...process.env, DATABASE_URL: 'postgresql://user:pw@127.0.0.1:1/db' }),
     )
     await app.init()
 

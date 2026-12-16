@@ -22,12 +22,19 @@ describe('newRandomToken', () => {
 })
 
 describe('hashToken', () => {
-  it('gives a SHA-256 hex digest that is not the token itself', () => {
+  const secret = 'a-test-secret-that-is-at-least-32-chars'
+
+  it('gives an HMAC-SHA-256 hex digest that is not the token itself', () => {
     const token = newRandomToken()
-    const hash = hashToken(token)
+    const hash = hashToken(token, secret)
     expect(hash).toMatch(/^[0-9a-f]{64}$/)
     expect(hash).not.toContain(token)
-    expect(hashToken(token)).toBe(hash)
+    expect(hashToken(token, secret)).toBe(hash)
+  })
+
+  it('gives a different hash with a different secret (rotating it signs everyone out)', () => {
+    const token = newRandomToken()
+    expect(hashToken(token, `${secret}-rotated`)).not.toBe(hashToken(token, secret))
   })
 })
 

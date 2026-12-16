@@ -5,6 +5,9 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   PORT: z.coerce.number().int().min(1).max(65535),
+  // Key for hashing session tokens (HMAC). Changing it signs everyone out at once.
+  // Generate with: openssl rand -base64 48
+  SESSION_SECRET: z.string().min(32, 'Must be at least 32 characters (openssl rand -base64 48)'),
   // Loopback by default, so other machines on the network cannot reach the dev server.
   // Production (Cloud Run, phase 7) sets HOST=0.0.0.0 on purpose. An IP only: no hostnames to resolve.
   HOST: z.union([z.ipv4(), z.ipv6()]).default('127.0.0.1'),

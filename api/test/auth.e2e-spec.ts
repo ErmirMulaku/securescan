@@ -15,6 +15,7 @@ if (existsSync('.env')) process.loadEnvFile('.env')
 // Every account made here ends in @e2e.test and is deleted after each test
 const TEST_DOMAIN = '@e2e.test'
 const PASSWORD = 'correct horse battery staple'
+const SECRET = parseEnv(process.env).SESSION_SECRET
 
 let app: INestApplication
 let server: App
@@ -104,7 +105,7 @@ describe('POST /api/auth/login', () => {
     const { token, email } = await signIn()
     const sessions = await prisma.session.findMany({ where: { user: { email } } })
     expect(sessions).toHaveLength(1)
-    expect(sessions[0]?.tokenHash).toBe(hashToken(token))
+    expect(sessions[0]?.tokenHash).toBe(hashToken(token, SECRET))
     expect(JSON.stringify(sessions)).not.toContain(token)
   })
 
@@ -280,7 +281,7 @@ describe('POST /api/auth/logout (CSRF)', () => {
       .expect(204)
 
     expect(sidCookie(response)).toMatch(/^sid=;.*Expires=Thu, 01 Jan 1970/)
-    expect(await prisma.session.count({ where: { tokenHash: hashToken(token) } })).toBe(0)
+    expect(await prisma.session.count({ where: { tokenHash: hashToken(token, SECRET) } })).toBe(0)
     // Someone who copied the cookie before logout cannot use it either
     await request(server).get('/api/auth/me').set('Cookie', cookie).expect(401)
   })
@@ -290,7 +291,7 @@ describe('session lifetime', () => {
   const MINUTE = 60_000
 
   async function setSessionTimes(token: string, data: { lastSeenAt?: Date; expiresAt?: Date }) {
-    await prisma.session.update({ where: { tokenHash: hashToken(token) }, data })
+    await prisma.session.update({ where: { tokenHash: hashToken(token, SECRET) }, data })
   }
 
   it('refuses a session past its 8-hour expiry and deletes it', async () => {
@@ -298,7 +299,7 @@ describe('session lifetime', () => {
     await setSessionTimes(token, { expiresAt: new Date(Date.now() - 1000) })
 
     await request(server).get('/api/auth/me').set('Cookie', cookie).expect(401)
-    expect(await prisma.session.count({ where: { tokenHash: hashToken(token) } })).toBe(0)
+    expect(await prisma.session.count({ where: { tokenHash: hashToken(token, SECRET) } })).toBe(0)
   })
 
   it('refuses a session unused for 30 minutes', async () => {
@@ -309,7 +310,7 @@ describe('session lifetime', () => {
 
   it('updates lastSeenAt at most once a minute', async () => {
     const { cookie, token } = await signIn()
-    const where = { tokenHash: hashToken(token) }
+    const where = { tokenHash: hashToken(token, SECRET) }
 
     const recent = new Date(Date.now() - 30_000)
     await setSessionTimes(token, { lastSeenAt: recent })
@@ -322,5 +323,16 @@ describe('session lifetime', () => {
     expect(
       (await prisma.session.findUniqueOrThrow({ where })).lastSeenAt.getTime(),
     ).toBeGreaterThan(older.getTime())
+  })
+})
+
+describe('SESSION_SECRET rotation', () => {
+  it('signs everyone out: an old cookie is refused once the secret changes', async () => {
+    const { cookie } = await signIn()
+    await request(server).get('/api/auth/me').set('Cookie', cookie).expect(200)
+
+    await app.close()
+    await startApp({ SESSION_SECRET: `${SECRET}-rotated` })
+    await request(server).get('/api/auth/me').set('Cookie', cookie).expect(401)
   })
 })

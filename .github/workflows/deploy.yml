@@ -1,0 +1,113 @@
+# On every push to main: lint and test, then build the image, push it to Artifact Registry and
+# deploy it to Cloud Run. There is no Google Cloud key anywhere: GitHub proves who it is with a
+# short-lived OIDC token (Workload Identity Federation, see docs/deploy.md).
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+# Never two deploys at once; a newer push waits for the running one instead of cancelling it
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+# Default for every job: read the code, nothing else
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      # A throwaway database, only for this job
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: securescan
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: securescan
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U securescan"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Test-only values for a database that exists only inside this job. Not secrets.
+      DATABASE_URL: postgresql://securescan:ci-only-password@localhost:5432/securescan
+      TEST_DATABASE_URL: postgresql://securescan:ci-only-password@localhost:5432/securescan_test
+      PORT: '3000'
+      COOKIE_SECURE: 'false'
+      SESSION_SECRET: ci-only-session-secret-not-used-anywhere-else
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npx -w web vue-tsc --build
+      - run: npm test
+      - run: npx -w web playwright install --with-deps chromium
+      # Builds both apps, then API e2e, Playwright (dev server) and Playwright (production server)
+      - run: npm run test:e2e
+      - run: npm audit --audit-level=high
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    # Only this job may ask GitHub for an OIDC token
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # All from GitHub repository variables (Settings → Secrets and variables → Actions →
+      # Variables). None of them is secret; none is written in the code.
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION }}
+      REPOSITORY: ${{ vars.ARTIFACT_REPOSITORY }}
+      SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+      RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Swaps GitHub's OIDC token for a short-lived Google token of the deployer service account
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOYER_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push the image
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE}:${GITHUB_SHA}"
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build --tag "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      # TRUST_PROXY=1: exactly one trusted proxy (Google's front end) sits before the container.
+      # "true" would trust any X-Forwarded-For value a client sends (see docs/phases/phase-6-review.md).
+      # Secrets come from Secret Manager by name; they never pass through GitHub.
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --image "$IMAGE" \
+            --service-account "$RUNTIME_SERVICE_ACCOUNT" \
+            --min-instances 0 \
+            --max-instances 2 \
+            --memory 512Mi \
+            --cpu 1 \
+            --port 8080 \
+            --set-env-vars TRUST_PROXY=1 \
+            --set-secrets DATABASE_URL=database-url:latest,SESSION_SECRET=session-secret:latest \
+            --allow-unauthenticated \
+            --quiet

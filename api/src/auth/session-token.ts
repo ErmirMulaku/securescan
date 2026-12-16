@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
 export const SESSION_COOKIE = 'sid'
 export const SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000
@@ -11,10 +11,12 @@ export function newRandomToken(): string {
   return randomBytes(32).toString('base64url')
 }
 
-// SHA-256 is enough here (no argon2 needed): the token is 256 random bits, not a human password,
-// so there is nothing to brute-force. It also has to be fast, because it runs on every request.
-export function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex')
+// HMAC-SHA-256 with SESSION_SECRET as the key. No argon2 needed: the token is 256 random bits,
+// not a human password, so there is nothing to brute-force, and this runs on every request.
+// The key adds a kill switch: change SESSION_SECRET and every stored hash stops matching, which
+// signs everyone out at once (e.g. after a leak). A database copy alone cannot check a guess.
+export function hashToken(token: string, secret: string): string {
+  return createHmac('sha256', secret).update(token).digest('hex')
 }
 
 // A normal === stops at the first different character, so its timing leaks how much of a guess

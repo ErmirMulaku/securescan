@@ -3,6 +3,7 @@ import { parseEnv } from './env.js'
 const validEnv = {
   DATABASE_URL: 'postgresql://user:s3cret-pw@localhost:5432/db',
   PORT: '3000',
+  SESSION_SECRET: 'a-test-secret-that-is-at-least-32-chars',
 }
 
 describe('parseEnv', () => {
@@ -10,6 +11,7 @@ describe('parseEnv', () => {
     expect(parseEnv(validEnv)).toEqual({
       DATABASE_URL: validEnv.DATABASE_URL,
       PORT: 3000,
+      SESSION_SECRET: validEnv.SESSION_SECRET,
       HOST: '127.0.0.1',
       COOKIE_SECURE: true,
       NODE_ENV: 'development',
@@ -70,6 +72,14 @@ describe('parseEnv', () => {
   it('never puts the password in the error message', () => {
     expect(() => parseEnv({ DATABASE_URL: 'mysql://user:s3cret-pw@localhost/db' })).toThrow(
       expect.objectContaining({ message: expect.not.stringContaining('s3cret-pw') }),
+    )
+  })
+
+  it('refuses a missing or short SESSION_SECRET, without printing it', () => {
+    const { SESSION_SECRET: _omit, ...rest } = validEnv
+    expect(() => parseEnv(rest)).toThrow(/SESSION_SECRET/)
+    expect(() => parseEnv({ ...validEnv, SESSION_SECRET: 'short-secret-value' })).toThrow(
+      expect.objectContaining({ message: expect.not.stringContaining('short-secret-value') }),
     )
   })
 })

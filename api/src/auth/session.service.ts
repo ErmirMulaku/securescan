@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common'
+import { Inject, Injectable } from '@nestjs/common'
+import { ENV, type Env } from '../config/env.js'
 import { PrismaService } from '../prisma/prisma.service.js'
 import type { AuthContext } from './auth.types.js'
 import { toPublicUser } from './auth.types.js'
@@ -13,7 +14,14 @@ import {
 
 @Injectable()
 export class SessionService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
+
+  private hash(token: string): string {
+    return hashToken(token, this.env.SESSION_SECRET)
+  }
 
   // Returns the raw token exactly once, for the cookie. Only its hash is saved.
   async create(userId: string): Promise<{ token: string; csrfToken: string }> {
@@ -24,7 +32,7 @@ export class SessionService {
     const csrfToken = newRandomToken()
     await this.prisma.session.create({
       data: {
-        tokenHash: hashToken(token),
+        tokenHash: this.hash(token),
         userId,
         csrfToken,
         lastSeenAt: now,
@@ -37,7 +45,7 @@ export class SessionService {
   // The cookie value → the signed-in user, or null if the session is unknown or has ended
   async validate(token: string): Promise<AuthContext | null> {
     const session = await this.prisma.session.findUnique({
-      where: { tokenHash: hashToken(token) },
+      where: { tokenHash: this.hash(token) },
       include: { user: true },
     })
     if (!session) return null
@@ -63,7 +71,7 @@ export class SessionService {
   }
 
   async deleteByToken(token: string): Promise<void> {
-    await this.prisma.session.deleteMany({ where: { tokenHash: hashToken(token) } })
+    await this.prisma.session.deleteMany({ where: { tokenHash: this.hash(token) } })
   }
 
   // Housekeeping on each login, so ended sessions do not pile up in the table
