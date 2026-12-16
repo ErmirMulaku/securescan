@@ -11,13 +11,18 @@
   },
   "scripts": {
     "dev": "concurrently --names web,api --prefix-colors cyan,magenta \"npm run dev -w web\" \"npm run start:dev -w api\"",
+    "build": "npm run build -w web && npm run build -w api",
+    "start:prod": "npm run start:prod -w api",
     "lint": "npm run lint -w web && npm run lint -w api",
     "test": "npm run test -w web && npm run test -w api",
-    "test:e2e": "npm run test:e2e -w api && npm run test:e2e -w web",
+    "test:e2e": "npm run build && npm run test:e2e -w api && npm run test:e2e -w web && npm run test:e2e:prod -w web",
     "format": "prettier --write ."
   },
   "devDependencies": {
     "concurrently": "^10.1.0",
     "prettier": "^3.10.2"
+  },
+  "overrides": {
+    "effect": "3.22.6"
   }
 }

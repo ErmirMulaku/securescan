@@ -9,8 +9,9 @@ export function sessionCookieOptions(env: Env): CookieOptions {
     httpOnly: true,
     // The browser does not send it with cross-site POSTs, forms or fetches: the main CSRF defence
     sameSite: 'lax',
-    // Only sent over HTTPS, so nobody on the network can read it (from config: true in production)
-    secure: env.COOKIE_SECURE,
+    // Only sent over HTTPS, so nobody on the network can read it. Always on in production,
+    // whatever COOKIE_SECURE says: a config mistake cannot switch it off there.
+    secure: env.NODE_ENV === 'production' || env.COOKIE_SECURE,
     path: '/',
     maxAge: SESSION_MAX_AGE_MS,
   }

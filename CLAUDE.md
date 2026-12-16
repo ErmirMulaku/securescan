@@ -80,6 +80,8 @@ origin**. No CORS configuration anywhere.
 | `npm run db:migrate -w api` | Apply database migrations (creates new ones after a schema change) |
 | `npm run db:seed -w api` | Create the admin and viewer accounts from `api/.env` |
 | `npm run dev` | Start web and API together |
+| `npm run build` | Build both apps (`web/dist`, `api/dist`) |
+| `npm run start:prod` | Production mode: NestJS serves the built Vue app and `/api` on one port (after `npm run build`) |
 | `npm run lint` | Lint both apps |
 | `npm test` | Run all unit tests (no database needed) |
-| `npm run test:e2e` | API tests against a separate test database (`TEST_DATABASE_URL`) + Playwright (needs `docker compose up -d`) |
+| `npm run test:e2e` | Builds, then API tests against a separate test database (`TEST_DATABASE_URL`), Playwright against the dev server, and Playwright against the production server (needs `docker compose up -d`) |

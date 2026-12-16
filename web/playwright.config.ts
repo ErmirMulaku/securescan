@@ -12,6 +12,8 @@ import { defineConfig, devices } from '@playwright/test'
  */
 export default defineConfig({
   testDir: './e2e',
+  // e2e/prod runs against the production build, with its own config (playwright.prod.config.ts)
+  testIgnore: 'prod/**',
   /* Maximum time one test can run for. */
   timeout: 30 * 1000,
   expect: {

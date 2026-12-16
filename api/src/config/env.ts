@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
 const envSchema = z.object({
+  // 'production' turns on the Secure cookie, HSTS and serving the built Vue app
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   PORT: z.coerce.number().int().min(1).max(65535),
   // Loopback by default, so other machines on the network cannot reach the dev server.
@@ -9,6 +11,14 @@ const envSchema = z.object({
   // Secure by default: the session cookie is only sent over HTTPS. Local development over
   // plain http sets COOKIE_SECURE=false explicitly in api/.env.
   COOKIE_SECURE: z.stringbool().default(true),
+  // How many proxies in front of the API may set X-Forwarded-For. Off by default: with no proxy,
+  // that header comes straight from the client and could be anything. Cloud Run: 1 (phase 7).
+  TRUST_PROXY: z
+    .union([
+      z.literal('false').transform(() => false as const),
+      z.coerce.number().int().min(1).max(5),
+    ])
+    .default(false),
 })
 
 export type Env = z.infer<typeof envSchema>

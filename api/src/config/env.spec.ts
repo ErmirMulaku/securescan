@@ -12,7 +12,23 @@ describe('parseEnv', () => {
       PORT: 3000,
       HOST: '127.0.0.1',
       COOKIE_SECURE: true,
+      NODE_ENV: 'development',
+      TRUST_PROXY: false,
     })
+  })
+
+  it('reads NODE_ENV and refuses unknown values', () => {
+    expect(parseEnv({ ...validEnv, NODE_ENV: 'production' }).NODE_ENV).toBe('production')
+    expect(() => parseEnv({ ...validEnv, NODE_ENV: 'prod' })).toThrow(/NODE_ENV/)
+  })
+
+  it('reads TRUST_PROXY as "false" or a small number of proxy hops, nothing else', () => {
+    expect(parseEnv({ ...validEnv, TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false)
+    expect(parseEnv({ ...validEnv, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1)
+    // "true" would trust every X-Forwarded-For hop: any client could pick its own IP
+    for (const bad of ['true', '0', '-1', '100', 'loopback']) {
+      expect(() => parseEnv({ ...validEnv, TRUST_PROXY: bad })).toThrow(/TRUST_PROXY/)
+    }
   })
 
   it('reads COOKIE_SECURE=false for local development', () => {

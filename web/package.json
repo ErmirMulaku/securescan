@@ -16,7 +16,8 @@
     "lint:eslint": "eslint . --max-warnings 0 --cache",
     "format": "prettier --write . --ignore-path ../.gitignore --ignore-path ../.prettierignore",
     "test": "vitest run",
-    "lint:format": "prettier --check . --ignore-path ../.gitignore --ignore-path ../.prettierignore"
+    "lint:format": "prettier --check . --ignore-path ../.gitignore --ignore-path ../.prettierignore",
+    "test:e2e:prod": "playwright test --config playwright.prod.config.ts"
   },
   "dependencies": {
     "axios": "^1.22.0",
