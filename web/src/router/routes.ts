@@ -36,6 +36,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'npm audits' },
       },
       {
+        path: 'audits/:id',
+        name: 'audit-report',
+        component: () => import('@/pages/AuditReportPage.vue'),
+        meta: { title: 'Audit report' },
+      },
+      {
         path: 'admin',
         name: 'admin',
         component: () => import('@/pages/AdminPage.vue'),

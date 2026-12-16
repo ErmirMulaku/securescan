@@ -91,6 +91,71 @@ export async function useFakeApi(page: Page) {
     },
   )
 
+  // Audits: a crude stand-in for the API's checks (the real ones are tested in the API)
+  const audits: Record<string, unknown>[] = []
+  await page.route(
+    (url) => url.pathname.startsWith('/api/audits'),
+    async (route) => {
+      const request = route.request()
+      if (!session) return route.fulfill({ status: 401, json: { message: 'Not signed in' } })
+
+      if (request.method() === 'POST') {
+        const body = request.postDataBuffer()?.toString('utf8') ?? ''
+        if (!body.includes('"auditReportVersion":2')) {
+          return route.fulfill({ status: 400, json: { message: 'The file is not valid JSON' } })
+        }
+        const report = {
+          id: `audit-${audits.length + 1}`,
+          fileName: 'audit.json',
+          counts: { info: 0, low: 1, moderate: 0, high: 2, critical: 1, total: 4 },
+          packages: [
+            {
+              name: 'axios',
+              severity: 'critical',
+              isDirect: true,
+              range: '<1.6.0',
+              fixAvailable: true,
+            },
+            {
+              name: 'lodash',
+              severity: 'high',
+              isDirect: true,
+              range: '<4.17.21',
+              fixAvailable: true,
+            },
+            {
+              name: '<img src=x onerror=window.__xss=1>',
+              severity: 'high',
+              isDirect: false,
+              range: '*',
+              fixAvailable: false,
+            },
+            {
+              name: 'minimatch',
+              severity: 'low',
+              isDirect: false,
+              range: '<3.0.5',
+              fixAvailable: true,
+            },
+          ],
+          createdAt: new Date().toISOString(),
+        }
+        audits.unshift(report)
+        return route.fulfill({ status: 201, json: report })
+      }
+
+      const id = new URL(request.url()).pathname.split('/api/audits/')[1]
+      if (id) {
+        const report = audits.find((item) => item.id === id)
+        return report
+          ? route.fulfill({ json: report })
+          : route.fulfill({ status: 404, json: { message: 'Report not found' } })
+      }
+      const items = audits.map(({ packages: _packages, ...item }) => item)
+      return route.fulfill({ json: { items, page: 1, pageSize: 10, total: items.length } })
+    },
+  )
+
   return { csrfHeaders }
 }
 

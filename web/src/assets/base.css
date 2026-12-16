@@ -15,6 +15,12 @@
   --warn-soft: #fbeccf;
   --danger: #b42318;
   --danger-soft: #fde4e1;
+  /* Severity colours, dark enough for white text (WCAG AA) */
+  --sev-critical: #9f1239;
+  --sev-high: #b42318;
+  --sev-moderate: #a15c07;
+  --sev-low: #1d4ed8;
+  --sev-info: #4b5563;
 }
 
 @media (prefers-color-scheme: dark) {

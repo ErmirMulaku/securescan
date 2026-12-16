@@ -10,6 +10,7 @@ const LIMITS = {
   login: { ttl: MINUTE, limit: 5 }, // per IP
   register: { ttl: HOUR, limit: 3 }, // per IP
   scan: { ttl: MINUTE, limit: 10 }, // per user
+  upload: { ttl: MINUTE, limit: 5 }, // per user
 } as const
 
 export type RateLimitName = keyof typeof LIMITS

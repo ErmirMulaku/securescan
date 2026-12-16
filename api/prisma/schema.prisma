@@ -16,14 +16,15 @@ enum Role {
 }
 
 model User {
-  id           String    @id @default(uuid()) @db.Uuid
+  id           String        @id @default(uuid()) @db.Uuid
   // Always stored lower-case (the API lower-cases it before saving and before looking it up)
-  email        String    @unique
+  email        String        @unique
   passwordHash String
-  role         Role      @default(MEMBER)
-  createdAt    DateTime  @default(now())
+  role         Role          @default(MEMBER)
+  createdAt    DateTime      @default(now())
   sessions     Session[]
   scans        Scan[]
+  auditReports AuditReport[]
 }
 
 model Session {
@@ -54,5 +55,20 @@ model Scan {
   createdAt DateTime @default(now())
 
   // "This user's scans, newest first" is the main query
+  @@index([userId, createdAt(sort: Desc)])
+}
+
+// Only a summary of an uploaded `npm audit --json` file. The raw file is never stored.
+model AuditReport {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fileName  String   @db.VarChar(255)
+  // { info, low, moderate, high, critical, total }
+  counts    Json
+  // [{ name, severity, isDirect, range, fixAvailable }]
+  packages  Json
+  createdAt DateTime @default(now())
+
   @@index([userId, createdAt(sort: Desc)])
 }

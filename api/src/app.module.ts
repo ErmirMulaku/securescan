@@ -1,4 +1,5 @@
 import { type DynamicModule, Module } from '@nestjs/common'
+import { AuditsModule } from './audits/audits.module.js'
 import { AuthModule } from './auth/auth.module.js'
 import { RateLimitModule } from './common/rate-limit.js'
 import { ENV, type Env } from './config/env.js'
@@ -13,7 +14,7 @@ export class AppModule {
     return {
       module: AppModule,
       global: true,
-      imports: [PrismaModule, RateLimitModule, HealthModule, AuthModule, ScansModule],
+      imports: [PrismaModule, RateLimitModule, HealthModule, AuthModule, ScansModule, AuditsModule],
       providers: [{ provide: ENV, useValue: env }],
       exports: [ENV],
     }
