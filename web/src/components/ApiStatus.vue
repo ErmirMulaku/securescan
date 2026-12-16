@@ -24,25 +24,21 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main>
-    <h1>SecureScan</h1>
-    <p role="status" :class="['status', status]">{{ labels[status] }}</p>
-  </main>
+  <p role="status" :class="['api-status', status]">{{ labels[status] }}</p>
 </template>
 
 <style scoped>
-main {
-  max-width: 40rem;
-  margin: 4rem auto;
-  padding: 0 1rem;
-  font-family: system-ui, sans-serif;
+.api-status {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
 }
 
-.status.connected {
-  color: #15803d;
+.api-status.connected {
+  color: var(--ok);
 }
 
-.status.unreachable {
-  color: #b91c1c;
+.api-status.unreachable {
+  color: var(--danger);
 }
 </style>

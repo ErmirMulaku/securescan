@@ -1,0 +1,163 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --text: #1a1d23;
+  --muted: #5b6270;
+  --border: #dde1e7;
+  --hover: #eef0f4;
+  --accent: #1d4ed8;
+  --accent-soft: #e0e8fd;
+  --focus: #1d4ed8;
+  --ok: #15703a;
+  --ok-soft: #dcf3e4;
+  --warn: #8a5300;
+  --warn-soft: #fbeccf;
+  --danger: #b42318;
+  --danger-soft: #fde4e1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111318;
+    --surface: #1a1d24;
+    --text: #e8eaee;
+    --muted: #a0a7b4;
+    --border: #2f343e;
+    --hover: #252a33;
+    --accent: #8fb0ff;
+    --accent-soft: #1f2b4a;
+    --focus: #8fb0ff;
+    --ok: #6fd69a;
+    --ok-soft: #173525;
+    --warn: #f3c06b;
+    --warn-soft: #3a2c12;
+    --danger: #ff8f84;
+    --danger-soft: #42201c;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  line-height: 1.5;
+}
+
+h1 {
+  margin-top: 0;
+  font-size: 1.75rem;
+}
+
+a {
+  color: var(--accent);
+}
+
+/* A clear ring for keyboard users. :focus-visible skips it for mouse clicks. */
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The skip link stays hidden until it gets keyboard focus */
+.skip-link {
+  position: absolute;
+  left: 0.5rem;
+  top: -3rem;
+  z-index: 100;
+  padding: 0.5rem 0.75rem;
+  background: var(--surface);
+  border-radius: 0.375rem;
+}
+
+.skip-link:focus {
+  top: 0.5rem;
+}
+
+label {
+  font-weight: 600;
+}
+
+input {
+  font: inherit;
+  padding: 0.5rem 0.75rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.field-error {
+  margin: 0;
+  color: var(--danger);
+}
+
+.button {
+  display: inline-block;
+  font: inherit;
+  padding: 0.5rem 1rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.button:hover {
+  background: var(--hover);
+}
+
+.button.primary {
+  color: #ffffff;
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+}
+
+.button.primary:hover {
+  background: #1e40af;
+}
+
+/* Wide tables scroll inside their box instead of widening the whole page */
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+}
+
+th,
+td {
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+/* Long URLs and header values wrap instead of pushing columns off a phone screen */
+td {
+  overflow-wrap: anywhere;
+}
+
+thead th {
+  font-size: 0.875rem;
+  color: var(--muted);
+}

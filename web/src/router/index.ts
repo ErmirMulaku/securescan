@@ -1,9 +1,20 @@
-import { createRouter, createWebHistory } from 'vue-router'
-import HomeView from '@/views/HomeView.vue'
+import { createRouter, createWebHistory, type RouterHistory } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
+import { authGuard } from './guard'
+import { routes } from './routes'
 
-const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
-  routes: [{ path: '/', name: 'home', component: HomeView }],
-})
+// A factory, so tests can build the same router with in-memory history
+export function createAppRouter(
+  history: RouterHistory = createWebHistory(import.meta.env.BASE_URL),
+) {
+  const router = createRouter({ history, routes })
 
-export default router
+  router.beforeEach((to) => authGuard(to, useAuthStore().user))
+
+  router.afterEach((to) => {
+    // Screen readers announce the new title, so each page needs its own
+    document.title = to.meta.title ? `${to.meta.title} · SecureScan` : 'SecureScan'
+  })
+
+  return router
+}
