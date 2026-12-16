@@ -1,17 +1,22 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory } from 'vue-router'
 import { createAppRouter } from '@/router'
-import { useAuthStore } from '@/stores/auth'
+import { getMe } from '@/api/auth'
 import ScanResultPage from '../ScanResultPage.vue'
+
+vi.mock('@/api/auth')
 
 async function openScan(id: string) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const router = createAppRouter(createMemoryHistory())
-  // Skip the login step: this test is about rendering, the guard has its own tests
-  useAuthStore().login('member@example.com')
+  // Signed in as a member: this test is about rendering, the guard has its own tests
+  vi.mocked(getMe).mockResolvedValue({
+    user: { id: 'u1', email: 'member@example.com', role: 'MEMBER' },
+    csrfToken: 'csrf',
+  })
   await router.push(`/scans/${id}`)
   return mount(ScanResultPage, { global: { plugins: [pinia, router] } })
 }

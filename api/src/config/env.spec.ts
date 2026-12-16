@@ -11,7 +11,16 @@ describe('parseEnv', () => {
       DATABASE_URL: validEnv.DATABASE_URL,
       PORT: 3000,
       HOST: '127.0.0.1',
+      COOKIE_SECURE: true,
     })
+  })
+
+  it('reads COOKIE_SECURE=false for local development', () => {
+    expect(parseEnv({ ...validEnv, COOKIE_SECURE: 'false' }).COOKIE_SECURE).toBe(false)
+  })
+
+  it('refuses a COOKIE_SECURE that is not a yes/no value', () => {
+    expect(() => parseEnv({ ...validEnv, COOKIE_SECURE: 'maybe' })).toThrow(/COOKIE_SECURE/)
   })
 
   it('accepts an explicit HOST such as 0.0.0.0 for production', () => {

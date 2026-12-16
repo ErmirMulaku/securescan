@@ -19,8 +19,12 @@ watch(
 )
 
 async function signOut(): Promise<void> {
-  auth.logout()
-  await router.push('/login')
+  try {
+    await auth.logout()
+  } finally {
+    // push, not replace: Back then returns to a protected page, and the guard sends it to /login
+    await router.push('/login')
+  }
 }
 </script>
 
@@ -40,7 +44,7 @@ async function signOut(): Promise<void> {
         Signed in as <strong>{{ auth.user.email }}</strong>
       </p>
       <p>
-        Role: <strong>{{ auth.user.role }}</strong>
+        Role: <strong>{{ auth.user.role.toLowerCase() }}</strong>
       </p>
       <button type="button" class="button" @click="signOut">Sign out</button>
     </div>

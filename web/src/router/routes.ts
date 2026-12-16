@@ -39,7 +39,7 @@ export const routes: RouteRecordRaw[] = [
         path: 'admin',
         name: 'admin',
         component: () => import('@/pages/AdminPage.vue'),
-        meta: { title: 'Admin', roles: ['admin'] },
+        meta: { title: 'Admin', roles: ['ADMIN'] },
       },
     ],
   },
@@ -51,7 +51,13 @@ export const routes: RouteRecordRaw[] = [
         path: 'login',
         name: 'login',
         component: () => import('@/pages/LoginPage.vue'),
-        meta: { title: 'Sign in' },
+        meta: { title: 'Sign in', guestOnly: true },
+      },
+      {
+        path: 'register',
+        name: 'register',
+        component: () => import('@/pages/RegisterPage.vue'),
+        meta: { title: 'Create account', guestOnly: true },
       },
       {
         path: ':pathMatch(.*)*',

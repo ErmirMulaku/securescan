@@ -6,6 +6,8 @@ declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean
     roles?: Role[]
+    // Only for signed-out users (login, register)
+    guestOnly?: boolean
     title?: string
   }
 }

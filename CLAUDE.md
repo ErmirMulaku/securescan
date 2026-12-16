@@ -77,6 +77,8 @@ origin**. No CORS configuration anywhere.
 | Command | What it does |
 | --- | --- |
 | `docker compose up -d` | Start PostgreSQL |
+| `npm run db:migrate -w api` | Apply database migrations (creates new ones after a schema change) |
+| `npm run db:seed -w api` | Create the admin and viewer accounts from `api/.env` |
 | `npm run dev` | Start web and API together |
 | `npm run lint` | Lint both apps |
 | `npm test` | Run all unit tests (no database needed) |

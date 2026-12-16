@@ -1,13 +1,21 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory } from 'vue-router'
+import { getMe, type User } from '@/api/auth'
+import { httpError } from '@/api/__tests__/httpError'
 import { createAppRouter } from '..'
-import { useAuthStore } from '@/stores/auth'
 
-// The real routes and the real guard, only with in-memory history instead of the address bar
-async function navigate(path: string, email?: string) {
+vi.mock('@/api/auth')
+
+const member: User = { id: 'u1', email: 'member@example.com', role: 'MEMBER' }
+const admin: User = { id: 'u2', email: 'admin@example.com', role: 'ADMIN' }
+
+// The real routes and guard. GET /auth/me is mocked: it answers `user`, or 401 when signed out.
+async function navigate(path: string, user?: User) {
   setActivePinia(createPinia())
-  if (email) useAuthStore().login(email)
+  if (user) vi.mocked(getMe).mockResolvedValue({ user, csrfToken: 'csrf' })
+  else vi.mocked(getMe).mockRejectedValue(httpError(401))
+
   const router = createAppRouter(createMemoryHistory())
   await router.push(path)
   return router.currentRoute.value
@@ -15,7 +23,7 @@ async function navigate(path: string, email?: string) {
 
 describe('router guard', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
+    vi.clearAllMocks()
   })
 
   it.each(['/', '/scans/new', '/scans/demo-1', '/audits', '/admin'])(
@@ -27,23 +35,38 @@ describe('router guard', () => {
     },
   )
 
-  it('lets a signed-out user open /login and unknown pages', async () => {
+  it('lets a signed-out user open /login, /register and unknown pages', async () => {
     expect((await navigate('/login')).name).toBe('login')
+    expect((await navigate('/register')).name).toBe('register')
     expect((await navigate('/does-not-exist')).name).toBe('not-found')
   })
 
+  it('waits for /auth/me before deciding, so a reload keeps a valid session', async () => {
+    // A slow answer: without the wait, the guard would see "no user" and bounce to /login
+    setActivePinia(createPinia())
+    vi.mocked(getMe).mockImplementation(
+      () =>
+        new Promise((resolve) => setTimeout(() => resolve({ user: admin, csrfToken: 'c' }), 50)),
+    )
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/admin')
+    expect(router.currentRoute.value.name).toBe('admin')
+  })
+
   it('lets a member open member pages', async () => {
-    const route = await navigate('/audits', 'member@example.com')
-    expect(route.name).toBe('audits')
+    expect((await navigate('/audits', member)).name).toBe('audits')
   })
 
   it('sends a member who opens /admin back to /', async () => {
-    const route = await navigate('/admin', 'member@example.com')
-    expect(route.path).toBe('/')
+    expect((await navigate('/admin', member)).path).toBe('/')
   })
 
   it('lets an admin open /admin', async () => {
-    const route = await navigate('/admin', 'admin@example.com')
-    expect(route.name).toBe('admin')
+    expect((await navigate('/admin', admin)).name).toBe('admin')
+  })
+
+  it('sends a signed-in user away from /login and /register', async () => {
+    expect((await navigate('/login', member)).path).toBe('/')
+    expect((await navigate('/register', member)).path).toBe('/')
   })
 })

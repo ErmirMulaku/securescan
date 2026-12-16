@@ -1,36 +1,66 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import * as authApi from '@/api/auth'
+import type { SessionInfo, User } from '@/api/auth'
 
-export type Role = 'admin' | 'member'
-
-export interface User {
-  id: string
-  email: string
-  role: Role
-}
+export type { Role, User } from '@/api/auth'
 
 export const useAuthStore = defineStore('auth', () => {
-  // Kept in memory only, never in localStorage: a page reload signs you out.
-  // Phase 2 replaces this with a session in an httpOnly cookie.
+  // Kept in memory only. The session itself is the httpOnly cookie: no token is ever stored in
+  // JavaScript, localStorage or sessionStorage, so an XSS bug cannot steal it.
   const user = ref<User | null>(null)
+  // Not a session token: it only proves a request came from our own page. Our JavaScript must be
+  // able to read it to send it; another site cannot.
+  const csrfToken = ref<string | null>(null)
 
   const isLoggedIn = computed(() => user.value !== null)
-  const isAdmin = computed(() => user.value?.role === 'admin')
+  const isAdmin = computed(() => user.value?.role === 'ADMIN')
 
-  // TODO phase 2: replace with the real API (POST /api/auth/login). The password is ignored.
-  function login(email: string): void {
-    const normalized = email.trim().toLowerCase()
-    user.value = {
-      id: 'fake-user-1',
-      email: normalized,
-      role: normalized.startsWith('admin') ? 'admin' : 'member',
+  // The first fetchMe() on app start. The router guard waits for it, so a reload on /admin
+  // does not bounce to /login before we know the cookie is still valid.
+  let firstCheck: Promise<void> | undefined
+
+  function setSession(session: SessionInfo): void {
+    user.value = session.user
+    csrfToken.value = session.csrfToken
+  }
+
+  function clear(): void {
+    user.value = null
+    csrfToken.value = null
+  }
+
+  async function fetchMe(): Promise<void> {
+    try {
+      setSession(await authApi.getMe())
+    } catch {
+      // 401 (no or ended session), network error, API down: all mean "not signed in" here
+      clear()
     }
   }
 
-  // TODO phase 2: replace with the real API (POST /api/auth/logout)
-  function logout(): void {
-    user.value = null
+  function ready(): Promise<void> {
+    firstCheck ??= fetchMe()
+    return firstCheck
   }
 
-  return { user, isLoggedIn, isAdmin, login, logout }
+  async function login(email: string, password: string): Promise<void> {
+    setSession(await authApi.login(email, password))
+  }
+
+  async function register(email: string, password: string): Promise<void> {
+    await authApi.register(email, password)
+    await login(email, password)
+  }
+
+  async function logout(): Promise<void> {
+    try {
+      await authApi.logout()
+    } finally {
+      // Even if the request fails, this tab forgets the user
+      clear()
+    }
+  }
+
+  return { user, csrfToken, isLoggedIn, isAdmin, clear, fetchMe, ready, login, register, logout }
 })

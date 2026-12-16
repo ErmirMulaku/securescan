@@ -1,17 +1,11 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect } from '@playwright/test'
+import { signIn, useFakeApi } from './fakeApi'
+
+let api: Awaited<ReturnType<typeof useFakeApi>>
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/api/health', (route) => route.fulfill({ json: { ok: true, db: 'up' } }))
+  api = await useFakeApi(page)
 })
-
-async function signIn(page: Page, email: string, redirect?: string) {
-  await page.goto(
-    redirect === undefined ? '/login' : `/login?redirect=${encodeURIComponent(redirect)}`,
-  )
-  await page.getByLabel('Email').fill(email)
-  await page.getByLabel('Password').fill('anything')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-}
 
 test('every page opens from the menu (admin)', async ({ page }) => {
   await signIn(page, 'admin@example.com')
@@ -36,12 +30,10 @@ test('a member does not see the Admin link, and /admin sends them back to /', as
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Dashboard')
   await expect(page.getByRole('link', { name: 'Admin' })).toHaveCount(0)
 
-  // Client-side navigation, so the in-memory fake session survives
-  await page.evaluate(() => {
-    history.pushState({}, '', '/admin')
-    dispatchEvent(new PopStateEvent('popstate'))
-  })
+  // A full page load: the session survives it now (cookie + GET /api/auth/me)
+  await page.goto('/admin')
   await expect(page).toHaveURL('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Dashboard')
 })
 
 test('/login?redirect=https://evil.example lands on / after login', async ({ page }) => {
@@ -54,6 +46,7 @@ test('a signed-out visit to a protected page comes back to it after login', asyn
   await page.goto('/audits')
   await expect(page).toHaveURL('/login?redirect=/audits')
   await page.getByLabel('Email').fill('member@example.com')
+  await page.getByLabel('Password').fill('correct password')
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page).toHaveURL('/audits')
 })
@@ -92,4 +85,38 @@ test('the scan form refuses javascript: and opens a result for a valid URL', asy
   await page.getByLabel('Website URL').fill('https://example.com')
   await page.getByRole('button', { name: 'Scan' }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Scan result')
+})
+
+test('a wrong password shows the generic message', async ({ page }) => {
+  await page.goto('/login')
+  await page.getByLabel('Email').fill('member@example.com')
+  await page.getByLabel('Password').fill('wrong password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Email or password is wrong.')
+})
+
+test('sign out sends the CSRF token, and Back does not show the dashboard again', async ({
+  page,
+}) => {
+  await signIn(page, 'member@example.com')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Dashboard')
+
+  await page.getByRole('button', { name: 'member@example.com' }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page).toHaveURL('/login')
+  expect(api.csrfHeaders).toEqual(['csrf-from-fake-api'])
+
+  await page.goBack()
+  await expect(page).toHaveURL(/\/login/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in')
+})
+
+test('a reload keeps the user signed in', async ({ page }) => {
+  await signIn(page, 'admin@example.com')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Dashboard')
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Admin' }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Admin')
+  await page.reload()
+  await expect(page).toHaveURL('/admin')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Admin')
 })

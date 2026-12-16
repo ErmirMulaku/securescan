@@ -1,6 +1,9 @@
 import { Controller, Get, Logger, ServiceUnavailableException } from '@nestjs/common'
+import { Public } from '../auth/public.decorator.js'
 import { PrismaService } from '../prisma/prisma.service.js'
 
+// Public: the login page shows the API status before anyone signs in
+@Public()
 @Controller('health')
 export class HealthController {
   private readonly logger = new Logger(HealthController.name)
