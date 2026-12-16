@@ -82,4 +82,4 @@ origin**. No CORS configuration anywhere.
 | `npm run dev` | Start web and API together |
 | `npm run lint` | Lint both apps |
 | `npm test` | Run all unit tests (no database needed) |
-| `npm run test:e2e` | API tests against PostgreSQL + Playwright (needs `docker compose up -d`) |
+| `npm run test:e2e` | API tests against a separate test database (`TEST_DATABASE_URL`) + Playwright (needs `docker compose up -d`) |

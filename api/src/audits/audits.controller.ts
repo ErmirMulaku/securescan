@@ -10,11 +10,14 @@ import {
   UseInterceptors,
 } from '@nestjs/common'
 import { FileInterceptor } from '@nestjs/platform-express'
+import { AuditLogService } from '../audit-log/audit-log.service.js'
 import type { AuthContext } from '../auth/auth.types.js'
 import { CurrentAuth } from '../auth/current-auth.decorator.js'
+import { Roles } from '../auth/roles.decorator.js'
+import { ClientIp } from '../common/client-ip.decorator.js'
+import { type PageQuery, pageQuerySchema } from '../common/pagination.js'
 import { RateLimit } from '../common/rate-limit.js'
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js'
-import { type ListScansQuery, listScansSchema } from '../scans/scans.schemas.js'
 import {
   type AuditFailure,
   AuditParseError,
@@ -43,12 +46,17 @@ const FAILURE_MESSAGES: Record<AuditFailure, string> = {
 export class AuditsController {
   private readonly logger = new Logger(AuditsController.name)
 
-  constructor(private readonly audits: AuditsService) {}
+  constructor(
+    private readonly audits: AuditsService,
+    private readonly auditLog: AuditLogService,
+  ) {}
 
   // Order matters. Guards run first: session (AuthGuard), CSRF token (CsrfGuard), 5 uploads per
   // minute per user (RateLimit). Only then does Multer read the upload, so strangers and floods
   // never get a file read at all.
   @Post()
+  // The demo viewer account may look, not upload (403 from the RolesGuard, before the file is read)
+  @Roles('ADMIN', 'MEMBER')
   @RateLimit('upload')
   @UseInterceptors(
     FileInterceptor('report', {
@@ -62,13 +70,24 @@ export class AuditsController {
   async upload(
     @CurrentAuth() auth: AuthContext,
     @UploadedFile() file: UploadedReport | undefined,
+    @ClientIp() ip: string | null,
   ): Promise<AuditReportDto> {
     if (!file) throw new BadRequestException('Choose a file to upload (form field "report")')
 
     try {
       // Checks 2 and 3. The raw file is only ever in this buffer: never saved, never logged.
       const summary = parseAuditReport(file.buffer)
-      return await this.audits.create(auth.user.id, safeFileName(file.originalname), summary)
+      const report = await this.audits.create(
+        auth.user.id,
+        safeFileName(file.originalname),
+        summary,
+      )
+      await this.auditLog.record(
+        'AUDIT_UPLOADED',
+        { actorId: auth.user.id, ip },
+        { reportId: report.id, fileName: report.fileName, total: report.counts.total },
+      )
+      return report
     } catch (error) {
       if (error instanceof AuditParseError) {
         this.logger.warn(`Audit upload refused for user ${auth.user.id}: ${error.reason}`)
@@ -81,14 +100,13 @@ export class AuditsController {
   @Get()
   list(
     @CurrentAuth() auth: AuthContext,
-    // Same page/pageSize rules as the scans list
-    @Query(new ZodValidationPipe(listScansSchema)) query: ListScansQuery,
+    @Query(new ZodValidationPipe(pageQuerySchema)) query: PageQuery,
   ) {
     return this.audits.list(auth.user.id, query.page, query.pageSize)
   }
 
   @Get(':id')
   findOne(@CurrentAuth() auth: AuthContext, @Param('id') id: string): Promise<AuditReportDto> {
-    return this.audits.findOwn(auth.user.id, id)
+    return this.audits.findVisible(auth, id)
   }
 }

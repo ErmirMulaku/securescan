@@ -4,11 +4,13 @@ import { RouterLink, useRouter } from 'vue-router'
 import { isAxiosError } from 'axios'
 import { type AuditListItem, listAudits, MAX_UPLOAD_BYTES, uploadAudit } from '@/api/audits'
 import { httpStatus } from '@/api/errors'
+import { useAuthStore } from '@/stores/auth'
 import { formatDate } from '@/utils/formatDate'
 
 const PAGE_SIZE = 10
 
 const router = useRouter()
+const auth = useAuthStore()
 const fileInput = useTemplateRef<HTMLInputElement>('file-input')
 
 const file = ref<File | null>(null)
@@ -92,7 +94,11 @@ onMounted(async () => {
     its vulnerabilities by severity. Only a summary is saved, never the file itself.
   </p>
 
-  <form class="upload" novalidate :aria-busy="uploading" @submit.prevent="onSubmit">
+  <!-- Hidden for the demo viewer for comfort; the API refuses viewer uploads anyway (403) -->
+  <p v-if="auth.user?.role === 'VIEWER'" class="note viewer-note">
+    The demo account can look at reports but not upload them. Create your own account to upload.
+  </p>
+  <form v-else class="upload" novalidate :aria-busy="uploading" @submit.prevent="onSubmit">
     <label for="audit-file">Audit report (.json, at most 1 MB)</label>
     <input
       id="audit-file"
@@ -151,6 +157,10 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.viewer-note {
+  color: var(--muted);
+}
+
 .upload {
   display: grid;
   gap: 0.5rem;

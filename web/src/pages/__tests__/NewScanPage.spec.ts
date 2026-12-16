@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory } from 'vue-router'
 import { getMe } from '@/api/auth'
-import { createScan, getScan } from '@/api/scans'
+import { createScan, getScan, getScanQuota } from '@/api/scans'
 import { httpError } from '@/api/__tests__/httpError'
 import { scanFixture } from '@/api/__tests__/scanFixture'
 import { createAppRouter } from '@/router'
@@ -65,5 +65,27 @@ describe('NewScanPage', () => {
   it('does not call the API for a URL the form already rejects', async () => {
     await submitScan('ftp://example.com')
     expect(createScan).not.toHaveBeenCalled()
+  })
+
+  it('shows the demo viewer how many scans are left today', async () => {
+    vi.mocked(getScanQuota).mockResolvedValue({ dailyLimit: 3, usedToday: 1, remaining: 2 })
+    const { wrapper } = await submitScan('ftp://not-sent')
+    await flushPromises()
+    expect(wrapper.get('.quota').text()).toContain('2 of 3 scans left today')
+  })
+
+  it('explains the daily limit when the viewer gets a 429', async () => {
+    vi.mocked(getScanQuota).mockResolvedValue({ dailyLimit: 3, usedToday: 3, remaining: 0 })
+    vi.mocked(createScan).mockRejectedValue(httpError(429))
+    const { wrapper } = await submitScan('https://example.com')
+    await flushPromises()
+    expect(wrapper.get('.scan-error').text()).toContain('used its scans for today')
+  })
+
+  it('shows no counter for members (no daily limit)', async () => {
+    vi.mocked(getScanQuota).mockResolvedValue({ dailyLimit: null, usedToday: 5, remaining: null })
+    const { wrapper } = await submitScan('ftp://not-sent')
+    await flushPromises()
+    expect(wrapper.find('.quota').exists()).toBe(false)
   })
 })

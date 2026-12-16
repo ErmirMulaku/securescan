@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common'
 import { z } from 'zod'
+import type { AuthContext } from '../auth/auth.types.js'
+import { visibleTo } from '../auth/ownership.js'
 import type { Prisma } from '../generated/prisma/client.js'
 import { PrismaService } from '../prisma/prisma.service.js'
 import type { AuditCounts, AuditPackage, AuditSummary } from './audit-parser.js'
@@ -51,10 +53,10 @@ export class AuditsService {
     return { items, page, pageSize, total }
   }
 
-  async findOwn(userId: string, id: string): Promise<AuditReportDto> {
-    // id AND userId: someone else's report gets the same 404 as one that does not exist
+  async findVisible(auth: AuthContext, id: string): Promise<AuditReportDto> {
+    // id AND userId (unless admin): someone else's report gets the same 404 as one that does not exist
     const report = z.uuid().safeParse(id).success
-      ? await this.prisma.auditReport.findFirst({ where: { id, userId } })
+      ? await this.prisma.auditReport.findFirst({ where: { id, ...visibleTo(auth) } })
       : null
     if (!report) throw new NotFoundException('Report not found')
     return toDto(report)

@@ -23,13 +23,13 @@ Open http://localhost:5173 and sign in with a seeded account, or create one on t
 
 ## Commands
 
-| Command                     | What it does                                                             |
-| --------------------------- | ------------------------------------------------------------------------ |
-| `docker compose up -d`      | Start PostgreSQL                                                         |
-| `npm run db:migrate -w api` | Apply database migrations                                                |
-| `npm run db:seed -w api`    | Create the admin and viewer accounts from `api/.env`                     |
-| `npm run dev`               | Start web and API together                                               |
-| `npm run lint`              | Lint and format-check both apps                                          |
-| `npm test`                  | Run all unit tests (no database needed)                                  |
-| `npm run test:e2e`          | API tests against PostgreSQL + Playwright (needs `docker compose up -d`) |
-| `npm run format`            | Format everything with Prettier                                          |
+| Command                     | What it does                                                                             |
+| --------------------------- | ---------------------------------------------------------------------------------------- |
+| `docker compose up -d`      | Start PostgreSQL                                                                         |
+| `npm run db:migrate -w api` | Apply database migrations                                                                |
+| `npm run db:seed -w api`    | Create the admin and viewer accounts from `api/.env`                                     |
+| `npm run dev`               | Start web and API together                                                               |
+| `npm run lint`              | Lint and format-check both apps                                                          |
+| `npm test`                  | Run all unit tests (no database needed)                                                  |
+| `npm run test:e2e`          | API tests against the separate test database + Playwright (needs `docker compose up -d`) |
+| `npm run format`            | Format everything with Prettier                                                          |

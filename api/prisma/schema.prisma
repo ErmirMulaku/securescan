@@ -25,6 +25,7 @@ model User {
   sessions     Session[]
   scans        Scan[]
   auditReports AuditReport[]
+  auditLogs    AuditLog[]
 }
 
 model Session {
@@ -71,4 +72,32 @@ model AuditReport {
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt(sort: Desc)])
+}
+
+enum AuditEvent {
+  LOGIN_SUCCESS
+  LOGIN_FAILURE
+  LOGOUT
+  REGISTER
+  ROLE_CHANGED
+  SCAN_CREATED
+  SCAN_BLOCKED
+  AUDIT_UPLOADED
+}
+
+// Security events. Never holds passwords, tokens, session ids or cookies (see audit-log.service.ts).
+// Entries older than 90 days are deleted.
+model AuditLog {
+  id      String     @id @default(uuid()) @db.Uuid
+  at      DateTime   @default(now())
+  // Who did it. Null when nobody is signed in (e.g. a failed login). SetNull keeps the history
+  // when a user is deleted.
+  actorId String?    @db.Uuid
+  actor   User?      @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  event   AuditEvent
+  ip      String?
+  details Json       @default("{}")
+
+  @@index([at(sort: Desc)])
+  @@index([event, at(sort: Desc)])
 }

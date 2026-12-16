@@ -50,3 +50,14 @@ export async function getScan(id: string): Promise<Scan> {
   const { data } = await http.get<Scan>(`/scans/${encodeURIComponent(id)}`)
   return data
 }
+
+export interface ScanQuota {
+  dailyLimit: number | null
+  usedToday: number
+  remaining: number | null
+}
+
+export async function getScanQuota(): Promise<ScanQuota> {
+  const { data } = await http.get<ScanQuota>('/scans/quota')
+  return data
+}

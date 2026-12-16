@@ -131,4 +131,14 @@ describe('AuditsPage', () => {
     expect(link.find('b').exists()).toBe(false)
     expect(link.attributes('href')).toBe('/audits/r1')
   })
+
+  it('hides the upload form for the demo viewer', async () => {
+    vi.mocked(getMe).mockResolvedValue({
+      user: { id: 'v1', email: 'viewer@example.com', role: 'VIEWER' },
+      csrfToken: 'csrf',
+    })
+    const { wrapper } = await openPage()
+    expect(wrapper.find('input[type="file"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('can look at reports but not upload them')
+  })
 })

@@ -156,6 +156,21 @@ export async function useFakeApi(page: Page) {
     },
   )
 
+  // Admin: only answers when the fake session is an admin, like the real RolesGuard
+  await page.route(
+    (url) => url.pathname.startsWith('/api/admin/'),
+    (route) => {
+      if (!session) return route.fulfill({ status: 401, json: { message: 'Not signed in' } })
+      if (session.user.role !== 'ADMIN') {
+        return route.fulfill({ status: 403, json: { message: 'You do not have access to this' } })
+      }
+      const users = [{ ...session.user, createdAt: new Date().toISOString() }]
+      const path = new URL(route.request().url()).pathname
+      const items = path.endsWith('/users') ? users : []
+      return route.fulfill({ json: { items, page: 1, pageSize: 20, total: items.length } })
+    },
+  )
+
   return { csrfHeaders }
 }
 
