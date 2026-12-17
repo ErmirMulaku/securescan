@@ -431,6 +431,7 @@ Finally, delete the scratch folder: `rm -rf "$POLICY_DIR"`. It holds only polici
   3. The adapter waits until `/api/health` answers, then passes the first request on.
 - **Cold starts** cost a few seconds: two Parameter Store calls, a migration check against Neon (which may itself be waking up), and starting Nest. The function scales to zero after a few minutes without traffic.
 - **One request at a time per instance.** Lambda never sends a second request to a busy instance, so 2 instances (reserved concurrency) means at most 2 requests in progress.
-- **Rate limits are counted per instance, in memory.** An instance that is recycled forgets its counts, and each of the (at most 2) instances counts separately. For a portfolio site that's acceptable; a shared store would fix it (see the phase 7b review).
+- **Rate limits:** login and register attempts are counted in PostgreSQL (table `RateLimitCounter`), so every instance shares one count, and a new or restarted instance does not reset it. Scans and uploads are counted per instance in memory; they only limit cost for signed-in users.
+- **Database connections:** on Lambda, idle connections close after 2 seconds (`api/src/prisma/pool-config.ts`). A frozen instance then seldom wakes up holding a connection that Neon has already closed.
 - **Limits that matter:** at most 6 MB per request and response (uploads stop at 1 MB), and 30 seconds per request (scans stop at 5).
 - **A custom domain later** means putting CloudFront in front of the Function URL. Then `sourceIp` becomes CloudFront's address, and the client IP has to come from CloudFront's own header instead. Plan that change before adding the domain.

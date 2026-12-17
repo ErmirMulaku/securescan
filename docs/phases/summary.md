@@ -57,7 +57,7 @@ with `docker run`. The two secrets moved to SSM Parameter Store, read at start-u
 check, and GitHub deploys through OIDC and an IAM role limited to one repository and one function
 ([`docs/deploy.md`](../deploy.md)). Checking the plan found that a Function URL passes a client's own
 `X-Forwarded-For` through, so the API reads the client IP from the adapter's request context
-instead. Tests also prove the SSRF guard refuses AWS's internal endpoints.
+instead. Tests also prove the SSRF guard refuses AWS's internal endpoints. After the first review, the login and register counters moved to PostgreSQL, so every Lambda instance shares one count, and idle database connections now close after 2 seconds on Lambda.
 
 **Phase 8: README and documentation** ([review](phase-8-review.md)). The README with screenshots, an
 architecture diagram and a security table that links every threat to the code that stops it, and
