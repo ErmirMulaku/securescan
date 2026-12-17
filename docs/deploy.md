@@ -1,243 +1,395 @@
-# Deploying SecureScan to Google Cloud Run
+# Deploying SecureScan to AWS Lambda
 
 You run every command here yourself, in order. Nothing in this repository creates cloud resources on its own: the GitHub workflow only deploys **after** these steps exist.
 
 **What you end up with:**
-- One Cloud Run service in `europe-west1` (scales to zero, at most 2 instances), serving the app and `/api` over HTTPS.
-- A Neon PostgreSQL database.
-- Two secrets in Secret Manager.
-- Two service accounts with the least privilege each needs.
-- GitHub deploys with **no stored key anywhere** (Workload Identity Federation).
+- One Lambda function in `eu-central-1` (Frankfurt), running the same container image as `docker run`, behind a **Function URL**: free HTTPS, scales to zero.
+- A Neon PostgreSQL database, also in Frankfurt.
+- Two encrypted secrets in SSM Parameter Store.
+- Two IAM roles, each with the least privilege it needs.
+- GitHub deploys with **no stored access key anywhere** (GitHub OIDC).
+- A 5 USD monthly budget with email alerts.
 
 **Before you start:**
-- The [gcloud CLI](https://cloud.google.com/sdk/docs/install), signed in: `gcloud auth login`
+- The [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), recent (`aws --version`; step 8 uses `--invoked-via-function-url`, added in late 2025), signed in as yourself, for example with `aws login` or `aws sso login`.
 - The [GitHub CLI](https://cli.github.com/), signed in: `gh auth login`
-- A Google Cloud billing account: `gcloud billing accounts list` shows its id
+- Docker
 - A [Neon](https://neon.tech) account (free tier is enough)
-- The code on GitHub at `ErmirMulaku/securescan`, with this branch merged into `main` through a pull request
+- The code on GitHub at `ErmirMulaku/securescan`
 
 **Set these once per terminal session.** Every command below uses them:
 
 ```sh
-export PROJECT_ID="securescan-$RANDOM"        # must be unique across all of Google Cloud
-export REGION="europe-west1"                  # Belgium: close to you, low carbon, supports everything below
-export REPOSITORY="securescan"                # Artifact Registry repository (holds the images)
-export SERVICE="securescan"                   # Cloud Run service name
+export AWS_REGION="eu-central-1"            # Frankfurt: same region as the Neon database
+export AWS_PAGER=""                         # print results instead of opening a pager
+export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+export REPOSITORY="securescan"              # ECR repository (holds the images)
+export FUNCTION="securescan"                # Lambda function name
 export GITHUB_REPO="ErmirMulaku/securescan"
-export BILLING_ACCOUNT="XXXXXX-XXXXXX-XXXXXX" # from: gcloud billing accounts list
-export RUNTIME_SA="securescan-runtime@${PROJECT_ID}.iam.gserviceaccount.com"
-export DEPLOYER_SA="securescan-deployer@${PROJECT_ID}.iam.gserviceaccount.com"
-echo "Project: $PROJECT_ID"                   # write this down: you need it again later
+export PREFIX="/securescan/prod/"           # where the two secrets live in Parameter Store
+export EXEC_ROLE="securescan-lambda"        # what the function runs as
+export DEPLOY_ROLE="securescan-github-deploy"  # what GitHub deploys as
+export ALERT_EMAIL="you@example.com"        # where budget alerts go (your real address)
+export POLICY_DIR="$(mktemp -d)"            # scratch folder for the policy files below
+echo "Account: $ACCOUNT_ID"                 # check this is the account you mean
 ```
 
 ---
 
-## 1. Create the project and turn on the APIs
+## 1. Check you are in the right account
 
 ```sh
-gcloud projects create "$PROJECT_ID" --name="SecureScan"
+aws sts get-caller-identity
 ```
-A separate project keeps SecureScan's permissions and costs apart from anything else you have.
+Shows the account and the identity your commands run as. Everything below is created there.
+
+## 2. The ECR repository (holds the images)
 
 ```sh
-gcloud config set project "$PROJECT_ID"
+aws ecr create-repository \
+  --repository-name "$REPOSITORY" \
+  --image-scanning-configuration scanOnPush=true
 ```
-Makes every following command act on this project, so nothing lands in the wrong one.
+- Creates the private image registry the function pulls from.
+- `scanOnPush=true`: every pushed image is checked for known vulnerabilities in its system packages (basic scanning, free).
 
 ```sh
-gcloud billing projects link "$PROJECT_ID" --billing-account="$BILLING_ACCOUNT"
+cat > "$POLICY_DIR/ecr-lifecycle.json" <<'EOF'
+{
+  "rules": [
+    {
+      "rulePriority": 1,
+      "description": "Keep only the newest 3 images",
+      "selection": { "tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 3 },
+      "action": { "type": "expire" }
+    }
+  ]
+}
+EOF
+aws ecr put-lifecycle-policy \
+  --repository-name "$REPOSITORY" \
+  --lifecycle-policy-text "file://$POLICY_DIR/ecr-lifecycle.json"
 ```
-Cloud Run, Artifact Registry and Secret Manager need billing on, even within the free tier.
+Every deploy pushes a new image (~200 MB). This deletes all but the newest 3, so storage stays near zero and you can still roll back two versions.
 
-```sh
-gcloud services enable \
-  run.googleapis.com \
-  artifactregistry.googleapis.com \
-  secretmanager.googleapis.com \
-  iamcredentials.googleapis.com \
-  iam.googleapis.com \
-  sts.googleapis.com \
-  billingbudgets.googleapis.com
-```
-Turns on only what is used:
-- Cloud Run (hosting), Artifact Registry (images), Secret Manager (secrets);
-- IAM Credentials + STS (swapping GitHub's token for a short-lived Google token);
-- IAM (service accounts, the identity pool), Billing Budgets (step 8).
+## 3. Create the database (Neon, in the browser)
 
-## 2. Create the Artifact Registry repository
+1. New project → name `securescan`, PostgreSQL 16, region **AWS Europe Central 1 (Frankfurt)**: the same data centre region as the function, so every query is a short trip.
+2. Dashboard → **Connect** → switch **off** "Connection pooling". Prisma migrations need a direct connection.
+3. Copy the string. It must contain `sslmode=require`, so the database password always travels encrypted.
 
-```sh
-gcloud artifacts repositories create "$REPOSITORY" \
-  --repository-format=docker \
-  --location="$REGION" \
-  --description="SecureScan container images"
-```
-A private image registry in the same region as Cloud Run, so pulls are fast and free. GitHub pushes images here, and Cloud Run pulls from here.
-
-## 3. Create the database and the two secrets
-
-**Neon (in the browser):**
-1. New project → name `securescan`, PostgreSQL 16, region **AWS Europe Central (Frankfurt)**, the closest to `europe-west1`.
-2. Dashboard → **Connection string** → switch **off** "Connection pooling" (Prisma migrations need a direct connection).
-3. Copy the string. It must end in `?sslmode=require`: the database password then always travels encrypted.
-
-**Save the connection string in Secret Manager:**
+## 4. The two secrets in SSM Parameter Store
 
 ```sh
 read -rs DATABASE_URL    # paste the Neon string, press Enter (not shown, not saved in shell history)
-printf '%s' "$DATABASE_URL" | gcloud secrets create database-url \
-  --replication-policy=automatic --data-file=-
+printf '%s' "$DATABASE_URL" | aws ssm put-parameter \
+  --name "${PREFIX}DATABASE_URL" --type SecureString --value file:///dev/stdin
 unset DATABASE_URL
 ```
-- The database password goes to Secret Manager **only**. Not into Git, not into GitHub, not into a file.
-- `--data-file=-` reads from the pipe, so the value never appears on a command line.
+- `SecureString`: stored encrypted with KMS (the AWS-managed key `aws/ssm`). Standard parameters are free.
+- `printf` is built into the shell, and `--value file:///dev/stdin` reads the pipe. So the password is never on a command line, where other programs (`ps`) could see it.
 
 ```sh
-openssl rand -base64 48 | tr -d '\n' | gcloud secrets create session-secret \
-  --replication-policy=automatic --data-file=-
+openssl rand -base64 48 | tr -d '\n' | aws ssm put-parameter \
+  --name "${PREFIX}SESSION_SECRET" --type SecureString --value file:///dev/stdin
 ```
 - A random 64-character key that the API uses to hash session tokens (HMAC). Nobody ever sees it.
-- To sign every user out at once (for example after an incident), add a new version: run the same command with `gcloud secrets versions add session-secret --data-file=-`, then redeploy.
-
-## 4. The runtime service account (what the app runs as)
+- To sign every user out at once (for example after an incident), run it again with `--overwrite`. New cold starts then use the new key; to switch running instances at once, redeploy.
 
 ```sh
-gcloud iam service-accounts create securescan-runtime --display-name="SecureScan runtime"
+aws ssm get-parameters --names "${PREFIX}DATABASE_URL" "${PREFIX}SESSION_SECRET" \
+  --query 'Parameters[].[Name,Type]' --output table
 ```
-- The identity the running container gets.
-- Without it, Cloud Run would use the project's default account, which has far too many permissions.
+Checks both exist and are `SecureString`. It doesn't decrypt them, so no value is printed.
+
+## 5. The execution role (what the function runs as)
 
 ```sh
-for SECRET in database-url session-secret; do
-  gcloud secrets add-iam-policy-binding "$SECRET" \
-    --member="serviceAccount:${RUNTIME_SA}" \
-    --role="roles/secretmanager.secretAccessor"
-done
+aws logs create-log-group --log-group-name "/aws/lambda/$FUNCTION"
 ```
-- Read access to **these two secrets only**: the binding is on each secret, not on the project.
-- That is the **only** permission this account has. If the app were taken over, the attacker's cloud powers would be "read two values the app already knows".
-
-## 5. The deployer service account (what GitHub deploys as)
+The function's log group, created now so the role below can be limited to exactly this group.
 
 ```sh
-gcloud iam service-accounts create securescan-deployer --display-name="SecureScan GitHub deployer"
+cat > "$POLICY_DIR/exec-trust.json" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Service": "lambda.amazonaws.com" },
+    "Action": "sts:AssumeRole",
+    "Condition": { "StringEquals": { "aws:SourceAccount": "$ACCOUNT_ID" } }
+  }]
+}
+EOF
+aws iam create-role --role-name "$EXEC_ROLE" \
+  --assume-role-policy-document "file://$POLICY_DIR/exec-trust.json"
 ```
-A separate identity for deploying, so the deploy powers and the runtime powers never sit in one place.
+- Only the Lambda service may use this role, and only for functions in your own account.
+- The `aws:SourceAccount` condition stops a function in another account from borrowing the role (the "confused deputy" problem).
 
 ```sh
-gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-  --member="serviceAccount:${DEPLOYER_SA}" \
-  --role="roles/run.admin" \
-  --condition=None
+cat > "$POLICY_DIR/exec-permissions.json" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "WriteOwnLogs",
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": "arn:aws:logs:$AWS_REGION:$ACCOUNT_ID:log-group:/aws/lambda/$FUNCTION:*"
+    },
+    {
+      "Sid": "ReadOwnSecrets",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameters",
+      "Resource": "arn:aws:ssm:$AWS_REGION:$ACCOUNT_ID:parameter${PREFIX}*"
+    }
+  ]
+}
+EOF
+aws iam put-role-policy --role-name "$EXEC_ROLE" --policy-name securescan-runtime \
+  --policy-document "file://$POLICY_DIR/exec-permissions.json"
 ```
-- Create and update Cloud Run services.
-- `run.admin` rather than `run.developer`, because `--allow-unauthenticated` (making the site public) needs the right to set the service's access policy.
+- **Logs:** write to its own log group only. It cannot create log groups or read anyone's logs.
+- **Secrets:** read the parameters under `/securescan/prod/` only. Nothing else in Parameter Store.
+- **No `kms:Decrypt`:** the secrets use the AWS-managed key `aws/ssm`. That key's own policy already allows decryption for anyone in your account *through SSM*, so the role only needs the SSM permission. You would add `kms:Decrypt` on one specific key only if you switched to a key of your own.
+- **No ECR permission:** Lambda pulls the image with its own service permissions, which it sets up on the repository when you create the function (step 8).
+- Nothing else: no S3, no other functions, no IAM.
+
+## 6. The GitHub OIDC provider (once per AWS account)
 
 ```sh
-gcloud artifacts repositories add-iam-policy-binding "$REPOSITORY" \
-  --location="$REGION" \
-  --member="serviceAccount:${DEPLOYER_SA}" \
-  --role="roles/artifactregistry.writer"
+aws iam list-open-id-connect-providers --output text | grep token.actions.githubusercontent.com
 ```
-Push images to **this one repository** only, not to any other registry in the project.
+- If this prints a line, the provider already exists (for example from TutorHub). Skip the next command.
+- Check that its audience list includes `sts.amazonaws.com`:
+  ```sh
+  aws iam get-open-id-connect-provider \
+    --open-id-connect-provider-arn "arn:aws:iam::$ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com" \
+    --query ClientIDList
+  ```
 
 ```sh
-gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
-  --member="serviceAccount:${DEPLOYER_SA}" \
-  --role="roles/iam.serviceAccountUser"
+aws iam create-open-id-connect-provider \
+  --url https://token.actions.githubusercontent.com \
+  --client-id-list sts.amazonaws.com
 ```
-- "Act as" the runtime account: needed to start Cloud Run **with** that identity.
-- It's granted on the runtime account only, so the deployer can't act as any other account in the project.
+Tells AWS to trust tokens signed by GitHub Actions. Trusting the token is not enough to get in: only a role whose trust policy names your repository accepts it (next step).
 
-The deployer **cannot**:
-- read the secrets;
-- create keys;
-- touch the database, IAM, billing, or other projects.
-
-## 6. Workload Identity Federation (no JSON key, ever)
+## 7. The deploy role (what GitHub deploys as)
 
 ```sh
-export PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
-export GITHUB_REPO_ID="$(gh api "repos/${GITHUB_REPO}" --jq .id)"
+cat > "$POLICY_DIR/deploy-trust.json" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {
+      "Federated": "arn:aws:iam::$ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com"
+    },
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {
+      "StringEquals": {
+        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+        "token.actions.githubusercontent.com:sub": "repo:$GITHUB_REPO:ref:refs/heads/main"
+      }
+    }
+  }]
+}
+EOF
+aws iam create-role --role-name "$DEPLOY_ROLE" --max-session-duration 3600 \
+  --assume-role-policy-document "file://$POLICY_DIR/deploy-trust.json"
 ```
-- The project **number** goes into the provider path.
-- The repository's numeric **id** stays the same even if the repository is renamed, or deleted and re-created by someone else under the same name.
+- **Allows:** a GitHub Actions run of `ErmirMulaku/securescan` on the `main` branch, with a token meant for AWS STS.
+- **Refuses:**
+  - other repositories (including forks);
+  - other branches and pull requests (`sub` would be `…:ref:refs/heads/feature/x` or `…:pull_request`);
+  - tokens meant for another service (`aud`).
+- Sessions last at most one hour, and there is no access key to steal.
 
 ```sh
-gcloud iam workload-identity-pools create github \
-  --location=global \
-  --display-name="GitHub Actions"
+cat > "$POLICY_DIR/deploy-permissions.json" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LogInToEcr",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PushToThisRepository",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "Resource": "arn:aws:ecr:$AWS_REGION:$ACCOUNT_ID:repository/$REPOSITORY"
+    },
+    {
+      "Sid": "UpdateThisFunction",
+      "Effect": "Allow",
+      "Action": ["lambda:UpdateFunctionCode", "lambda:GetFunction"],
+      "Resource": "arn:aws:lambda:$AWS_REGION:$ACCOUNT_ID:function:$FUNCTION"
+    }
+  ]
+}
+EOF
+aws iam put-role-policy --role-name "$DEPLOY_ROLE" --policy-name securescan-deploy \
+  --policy-document "file://$POLICY_DIR/deploy-permissions.json"
 ```
-A pool is a "trusted outside identity provider" list for this project; this one is only for GitHub.
+- **Push images to this one repository**:
+  - the five upload actions;
+  - `BatchGetImage` and `GetDownloadUrlForLayer`, which Lambda checks the caller has when it is given a new image.
+- **Update this one function:** replace its image (`UpdateFunctionCode`), and read its state (`GetFunction`, used by `aws lambda wait function-updated-v2`).
+- **No `iam:PassRole`:** the deploy can't change which role the function runs as, or its settings, environment variables or Function URL.
+- **The one `"Resource": "*"`:** `ecr:GetAuthorizationToken` is an account-level login that AWS does not allow to be limited to a repository. On its own it can't read or push anything.
+
+## 8. The first image and the function
+
+The workflow can only *update* a function, so the first image is built and the function created once, by hand.
 
 ```sh
-gcloud iam workload-identity-pools providers create-oidc securescan-repo \
-  --location=global \
-  --workload-identity-pool=github \
-  --display-name="securescan main branch" \
-  --issuer-uri="https://token.actions.githubusercontent.com" \
-  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
-  --attribute-condition="assertion.repository_id == '${GITHUB_REPO_ID}' && assertion.ref == 'refs/heads/main'"
+aws ecr get-login-password | docker login --username AWS --password-stdin \
+  "$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+export IMAGE="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$REPOSITORY:first"
+docker build --platform linux/amd64 --provenance=false --tag "$IMAGE" .
+docker push "$IMAGE"
 ```
-- Google accepts GitHub's signed tokens, but **only** from your repository (matched by its numeric id) and **only** from the `main` branch.
-- A pull request, a fork or any other repository gets refused before any permission is even looked at.
+- `--password-stdin`: the 12-hour registry password goes through a pipe, not the command line.
+- `--platform linux/amd64`: the function is `x86_64`. On an Apple-silicon Mac Docker builds it through emulation, so the build takes a few minutes.
+- `--provenance=false`: Lambda only accepts a plain image manifest, not the multi-part index that BuildKit writes when it adds provenance data.
 
 ```sh
-gcloud iam service-accounts add-iam-policy-binding "$DEPLOYER_SA" \
-  --role="roles/iam.workloadIdentityUser" \
-  --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/attribute.repository_id/${GITHUB_REPO_ID}"
+aws lambda create-function \
+  --function-name "$FUNCTION" \
+  --package-type Image \
+  --code ImageUri="$IMAGE" \
+  --architectures x86_64 \
+  --memory-size 1024 \
+  --timeout 30 \
+  --role "arn:aws:iam::$ACCOUNT_ID:role/$EXEC_ROLE" \
+  --environment "Variables={NODE_ENV=production,HOST=0.0.0.0,PORT=8080,CLIENT_IP_SOURCE=lambda-url,COOKIE_SECURE=true,SSM_PARAMETER_PREFIX=$PREFIX,AWS_LWA_READINESS_CHECK_PATH=/api/health}"
+aws lambda wait function-active-v2 --function-name "$FUNCTION"
 ```
-Lets workflow runs from that repository (and nothing else) become the deployer account for a few minutes at a time.
-
-## 7. The GitHub repository variables
+- **`x86_64`:** the native `argon2` module is built for it in the image.
+- **`1024` MB:** Lambda gives CPU in proportion to memory. argon2 needs 64 MiB and real CPU for each password hash, so logins stay fast.
+- **`30` seconds:** enough for a cold start plus a scan (the scanner gives up after 5 seconds).
+- **The environment holds only settings, never secrets.** The two secrets come from Parameter Store at start (`SSM_PARAMETER_PREFIX`).
+- **`CLIENT_IP_SOURCE=lambda-url` instead of `TRUST_PROXY=1`:**
+  - A Function URL passes a client's own `X-Forwarded-For` through unchanged, so `TRUST_PROXY=1` would let anyone pick their IP and get around the login rate limit.
+  - The app reads the real address from the Lambda Web Adapter instead (see `docs/phases/phase-7b-review.md`).
+- **If it fails** with "The role defined for the function cannot be assumed by Lambda", the new role from step 5 has not reached every AWS region server yet. Wait 10 seconds and run it again.
 
 ```sh
-gh variable set GCP_PROJECT_ID           --repo "$GITHUB_REPO" --body "$PROJECT_ID"
-gh variable set GCP_REGION               --repo "$GITHUB_REPO" --body "$REGION"
-gh variable set ARTIFACT_REPOSITORY      --repo "$GITHUB_REPO" --body "$REPOSITORY"
-gh variable set CLOUD_RUN_SERVICE        --repo "$GITHUB_REPO" --body "$SERVICE"
-gh variable set RUNTIME_SERVICE_ACCOUNT  --repo "$GITHUB_REPO" --body "$RUNTIME_SA"
-gh variable set DEPLOYER_SERVICE_ACCOUNT --repo "$GITHUB_REPO" --body "$DEPLOYER_SA"
-gh variable set WIF_PROVIDER             --repo "$GITHUB_REPO" \
-  --body "projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/providers/securescan-repo"
+aws lambda create-function-url-config --function-name "$FUNCTION" --auth-type NONE
 ```
-- `.github/workflows/deploy.yml` reads these. None is a secret: knowing a project id or a service account's email gives no access.
-- The workflow names no project, so the same code could deploy to a test project with different variables.
-
-**Optional but recommended:** in GitHub → Settings → Environments → `production`, add yourself as a **required reviewer**. Every deploy then waits for your click.
-
-**Now deploy:** merge into `main`, or re-run the workflow from the Actions tab. Then:
+- A permanent `https://….lambda-url.eu-central-1.on.aws/` address with a free TLS certificate.
+- `NONE` means no IAM signature is needed, because the app has its own login. No CORS settings: the browser only talks to this one origin.
 
 ```sh
-gcloud run services describe "$SERVICE" --region="$REGION" --format='value(status.url)'
-curl -sI "$(gcloud run services describe "$SERVICE" --region="$REGION" --format='value(status.url)')"
+aws lambda add-permission --function-name "$FUNCTION" --statement-id FunctionUrlPublicAccess \
+  --action lambda:InvokeFunctionUrl --principal '*' --function-url-auth-type NONE
+aws lambda add-permission --function-name "$FUNCTION" --statement-id FunctionUrlInvoke \
+  --action lambda:InvokeFunction --principal '*' --invoked-via-function-url
 ```
-- Prints the live HTTPS address.
-- The `curl` should show the CSP, HSTS and the other headers from phase 6.
-
-## 8. A budget alert at 10 EUR a month
+- Since October 2025 a public Function URL needs both statements.
+- `--invoked-via-function-url` limits the second one to requests that come through the URL. Nobody can call the function directly with the Lambda API.
 
 ```sh
-gcloud billing budgets create \
-  --billing-account="$BILLING_ACCOUNT" \
-  --display-name="SecureScan 10 EUR" \
-  --budget-amount=10EUR \
-  --filter-projects="projects/${PROJECT_ID}" \
-  --threshold-rule=percent=0.5 \
-  --threshold-rule=percent=0.9 \
-  --threshold-rule=percent=1.0
+export FUNCTION_URL="$(aws lambda get-function-url-config --function-name "$FUNCTION" --query FunctionUrl --output text)"
+echo "$FUNCTION_URL"
+curl -s "${FUNCTION_URL}api/health"
 ```
-- Emails the billing admins at 5, 9 and 10 EUR, so a surprise (a traffic spike, a forgotten resource) shows up early.
-- It's an **alert, not a cap**: Google keeps the service running. `--max-instances 2` and scale-to-zero are what keep the real cost low.
-- If your billing account is not in EUR, use its currency (e.g. `--budget-amount=11USD`).
+- Should print `{"ok":true,"db":"up"}`.
+- The first call is a cold start: the container starts, reads the secrets, applies the migrations and starts Nest, which takes a few seconds.
 
-## 9. Seed the admin and the demo viewer
+## 9. Cost guard
 
-Run this **after the first deploy**: the container applies the migrations when it starts, so the tables exist by then.
+```sh
+aws lambda get-account-settings --query 'AccountLimit.[ConcurrentExecutions,UnreservedConcurrentExecutions]'
+aws lambda put-function-concurrency --function-name "$FUNCTION" --reserved-concurrent-executions 2
+```
+- **Reserved concurrency 2:** at most 2 copies of the function run at once. A flood of requests gets `429` from AWS instead of a bill.
+- **It may be refused.** AWS always keeps 100 executions unreserved for the rest of the account. New accounts often start with a total limit of 10 (the first command shows it), which leaves nothing to reserve.
+  - Then skip it: the account limit of 10 is already a hard ceiling, and the budget below still warns you.
+  - You can ask for a higher limit in Service Quotas ("Concurrent executions") and add the reservation later.
+
+```sh
+aws logs put-retention-policy --log-group-name "/aws/lambda/$FUNCTION" --retention-in-days 30
+```
+Logs older than 30 days are deleted. Without this they are kept forever, and you pay for the storage.
+
+```sh
+cat > "$POLICY_DIR/budget.json" <<'EOF'
+{
+  "BudgetName": "securescan-monthly",
+  "BudgetLimit": { "Amount": "5", "Unit": "USD" },
+  "TimeUnit": "MONTHLY",
+  "BudgetType": "COST"
+}
+EOF
+cat > "$POLICY_DIR/budget-alerts.json" <<EOF
+[
+  { "Notification": { "NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 50, "ThresholdType": "PERCENTAGE" },
+    "Subscribers": [{ "SubscriptionType": "EMAIL", "Address": "$ALERT_EMAIL" }] },
+  { "Notification": { "NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 90, "ThresholdType": "PERCENTAGE" },
+    "Subscribers": [{ "SubscriptionType": "EMAIL", "Address": "$ALERT_EMAIL" }] },
+  { "Notification": { "NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 100, "ThresholdType": "PERCENTAGE" },
+    "Subscribers": [{ "SubscriptionType": "EMAIL", "Address": "$ALERT_EMAIL" }] }
+]
+EOF
+aws budgets create-budget --region us-east-1 --account-id "$ACCOUNT_ID" \
+  --budget "file://$POLICY_DIR/budget.json" \
+  --notifications-with-subscribers "file://$POLICY_DIR/budget-alerts.json"
+```
+- An email at 2.50, 4.50 and 5 USD of real spending in a month.
+- A budget only *warns*: it does not stop anything. The concurrency limit above is what actually caps usage.
+- Budgets is a global service, hence `--region us-east-1`.
+
+## 10. The GitHub repository variables
+
+```sh
+gh variable set AWS_REGION          --repo "$GITHUB_REPO" --body "$AWS_REGION"
+gh variable set AWS_DEPLOY_ROLE_ARN --repo "$GITHUB_REPO" --body "arn:aws:iam::$ACCOUNT_ID:role/$DEPLOY_ROLE"
+gh variable set ECR_REPOSITORY      --repo "$GITHUB_REPO" --body "$REPOSITORY"
+gh variable set LAMBDA_FUNCTION     --repo "$GITHUB_REPO" --body "$FUNCTION"
+gh variable set FUNCTION_URL        --repo "$GITHUB_REPO" --body "$FUNCTION_URL"
+```
+- **Variables, not secrets.** None of them grants anything on its own: the role ARN is useless without a GitHub token from this repository's `main` branch.
+- The workflow reads them as `vars.…`, so no account id or name is written in the code.
+
+**Optional: approve each deploy yourself** (a GitHub `production` environment with you as required reviewer). This needs three changes together, because with an environment GitHub's token says `environment:production` instead of `ref:refs/heads/main`:
+
+1. Create the environment, limited to `main`, with you as reviewer:
+   ```sh
+   gh api -X PUT "repos/$GITHUB_REPO/environments/production" --input - <<EOF
+   {
+     "reviewers": [{ "type": "User", "id": $(gh api user --jq .id) }],
+     "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
+   }
+   EOF
+   gh api -X POST "repos/$GITHUB_REPO/environments/production/deployment-branch-policies" \
+     -f name=main -f type=branch
+   ```
+2. In the trust policy (step 7), change the `sub` value to `repo:ErmirMulaku/securescan:environment:production` and run `aws iam update-assume-role-policy --role-name "$DEPLOY_ROLE" --policy-document "file://$POLICY_DIR/deploy-trust.json"`.
+3. In `.github/workflows/deploy.yml`, add `environment: production` to the `deploy` job, in a pull request.
+
+The branch policy in step 1 matters. Without it, the environment could also be used from other branches, and the new `sub` would no longer prove that the code came from `main`.
+
+## 11. Seed the admin and the demo viewer
+
+Run this **after step 8**: the container applies the migrations when it starts, so the tables exist by then.
 
 ```sh
 cd api
-read -rs DATABASE_URL          # the same Neon string as in step 3
+read -rs DATABASE_URL          # the same Neon string as in step 4
 read -rs SEED_ADMIN_PASSWORD   # a new, strong password (at least 12 characters)
 read -rs SEED_VIEWER_PASSWORD  # the demo password you will publish in the README
 export DATABASE_URL SEED_ADMIN_PASSWORD SEED_VIEWER_PASSWORD
@@ -251,38 +403,34 @@ cd ..
 - Values exported in the shell win over `api/.env`, so your local development passwords are never used in production.
 - The viewer can only read its own scans, run 3 scans a day and never upload (phase 5), so publishing its password is acceptable.
 
-## 10. Optional, later: a custom domain through Cloudflare
-
-1. In Cloudflare, add your domain (e.g. `securescan.dev`).
-2. Map it to the service:
-   ```sh
-   gcloud beta run domain-mappings create --service="$SERVICE" --domain="app.your-domain.dev" --region="$REGION"
-   ```
-   This tells Cloud Run to answer for that name and to issue its TLS certificate.
-3. Add the DNS record it prints (a `CNAME` to `ghs.googlehosted.com`) in Cloudflare, with the proxy **off** ("DNS only", grey cloud).
-   - Google can only issue the certificate if it sees its own record.
-   - With Cloudflare's proxy **on**, every request would pass through two proxies. `TRUST_PROXY` would then have to be `2`, or rate limits would see Cloudflare's IPs instead of your users'.
-
----
-
-## Afterwards: what to check
+## 12. Checks afterwards
 
 | Check | Command / place |
 | --- | --- |
-| The service runs as the runtime account | `gcloud run services describe "$SERVICE" --region="$REGION" --format='value(spec.template.spec.serviceAccountName)'` |
-| No service account keys exist | `gcloud iam service-accounts keys list --iam-account="$DEPLOYER_SA" --managed-by=user` should list nothing (same for `$RUNTIME_SA`) |
-| Secrets are only readable by the runtime account | `gcloud secrets get-iam-policy database-url` |
-| The live grade | Scan your own Cloud Run URL in SecureScan: it should get an **A** |
-| Logs | Cloud Console → Cloud Run → `securescan` → Logs |
+| No access keys for deploying | Roles cannot have access keys at all, so the deploy role has none by design. Check no deploy *user* was ever made: `aws iam list-users --query 'Users[].UserName'` shows no CI or GitHub user. |
+| The function runs as the execution role | `aws lambda get-function-configuration --function-name "$FUNCTION" --query Role` ends in `role/securescan-lambda` |
+| The environment holds no secrets | `aws lambda get-function-configuration --function-name "$FUNCTION" --query Environment` shows settings only, no `DATABASE_URL` or `SESSION_SECRET` |
+| Security headers | `curl -sI "$FUNCTION_URL"` shows `content-security-policy`, `strict-transport-security`, `x-frame-options: DENY`, `x-content-type-options: nosniff` |
+| The live grade | Scan your own Function URL in SecureScan: it should get an **A** |
+| The real client IP | `curl -s -X POST "${FUNCTION_URL}api/auth/login" -H 'content-type: application/json' -H 'X-Forwarded-For: 203.0.113.9' -d '{"email":"nobody@example.com","password":"wrong password"}'`, then the Admin page → audit log: the failed login shows *your* IP, not `203.0.113.9` |
+| Image scan results | `aws ecr describe-image-scan-findings --repository-name "$REPOSITORY" --image-id imageTag=first --query 'imageScanFindings.findingSeverityCounts'` |
+| Logs | `aws logs tail "/aws/lambda/$FUNCTION" --since 1h` |
+
+Finally, delete the scratch folder: `rm -rf "$POLICY_DIR"`. It holds only policies, no secrets.
+
+---
 
 ## How it runs (for reference)
 
-- **The image:** `Dockerfile`, multi-stage, `node:22-slim`.
-  - It runs as the non-root `node` user.
-  - On start, `api/docker-start.sh` runs `prisma migrate deploy`, then the API. If two instances start at once that's safe: Prisma takes a database lock while migrating.
-- **Settings:** set in `.github/workflows/deploy.yml`.
-  - `--min-instances 0` (no cost when idle; the first request after a pause takes a few seconds) and `--max-instances 2` (a hard cost ceiling).
-  - `512Mi` memory: argon2 uses 64 MiB per hash, and Node runs at most 4 hashes at once.
-  - `TRUST_PROXY=1`.
-  - The two secrets.
-- **Rate limits are counted per instance (in memory).** With 2 instances, a client could get up to twice the limit if its requests land on both. For a portfolio site that's acceptable; a shared store such as Redis would fix it.
+- **One image, two places.** `Dockerfile` adds the [Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter) as a Lambda extension (`/opt/extensions/lambda-adapter`).
+  - On Lambda, the adapter turns each event into a normal HTTP request to `localhost:8080` and the answer back into a Lambda response.
+  - With `docker run` nothing starts the adapter, and the image is a normal web server.
+- **Start-up (every cold start)**, from `api/docker-start.sh`:
+  1. `dist/migrate.js` reads the secrets from Parameter Store and runs `prisma migrate deploy`. It's safe with two instances at once, because Prisma takes a database lock.
+  2. `dist/main.js` reads them again, checks every setting with Zod, and starts Nest.
+  3. The adapter waits until `/api/health` answers, then passes the first request on.
+- **Cold starts** cost a few seconds: two Parameter Store calls, a migration check against Neon (which may itself be waking up), and starting Nest. The function scales to zero after a few minutes without traffic.
+- **One request at a time per instance.** Lambda never sends a second request to a busy instance, so 2 instances (reserved concurrency) means at most 2 requests in progress.
+- **Rate limits are counted per instance, in memory.** An instance that is recycled forgets its counts, and each of the (at most 2) instances counts separately. For a portfolio site that's acceptable; a shared store would fix it (see the phase 7b review).
+- **Limits that matter:** at most 6 MB per request and response (uploads stop at 1 MB), and 30 seconds per request (scans stop at 5).
+- **A custom domain later** means putting CloudFront in front of the Function URL. Then `sourceIp` becomes CloudFront's address, and the client IP has to come from CloudFront's own header instead. Plan that change before adding the domain.

@@ -1,6 +1,6 @@
 # SecureScan: how it was built
 
-SecureScan was built in 9 phases. Each phase had a prompt (`phase-N.md`), was built with Claude
+SecureScan was built in 9 phases, plus phase 7b, which moved the deploy from Google Cloud to AWS. Each phase had a prompt (`phase-N.md`), was built with Claude
 Code, and was reviewed by me before the next one started. Each review file explains what was built,
 the security decisions with small examples, and the test results.
 
@@ -45,11 +45,19 @@ built Vue app and the API from one origin. Helmet adds a strict CSP and the othe
 and SecureScan's own grader rates SecureScan A (100/100). `npm audit` was brought to zero high or
 critical findings, and Playwright tests the production build, failing on any CSP violation.
 
-**Phase 7: deploy to Google Cloud Run** ([review](phase-7-review.md)). A multi-stage Docker image
+**Phase 7: deploy to Google Cloud Run** ([review](phase-7-review.md)), later replaced by phase 7b. A multi-stage Docker image
 that runs as a non-root user, a GitHub Actions workflow that tests and then deploys on every push to
-`main`, and a step-by-step guide ([`docs/deploy.md`](../deploy.md)). GitHub signs in to Google with
+`main`, and a step-by-step guide. GitHub signs in to Google with
 Workload Identity Federation (no key file), secrets live in Secret Manager, and each service account
 has only the permissions it needs. `SESSION_SECRET` became the key for hashing session tokens.
+
+**Phase 7b: move the deploy to AWS Lambda** ([review](phase-7b-review.md)). The same image now
+runs on AWS Lambda behind a Function URL, through the Lambda Web Adapter, and still runs locally
+with `docker run`. The two secrets moved to SSM Parameter Store, read at start-up before the Zod
+check, and GitHub deploys through OIDC and an IAM role limited to one repository and one function
+([`docs/deploy.md`](../deploy.md)). Checking the plan found that a Function URL passes a client's own
+`X-Forwarded-For` through, so the API reads the client IP from the adapter's request context
+instead. Tests also prove the SSRF guard refuses AWS's internal endpoints.
 
 **Phase 8: README and documentation** ([review](phase-8-review.md)). The README with screenshots, an
 architecture diagram and a security table that links every threat to the code that stops it, and

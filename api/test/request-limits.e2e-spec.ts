@@ -144,3 +144,39 @@ describe('TRUST_PROXY', () => {
     expect(new Set(ips)).toEqual(new Set(['198.51.100.1', '198.51.100.2']))
   })
 })
+
+describe('CLIENT_IP_SOURCE=lambda-url (AWS Lambda behind a Function URL)', () => {
+  // What the Lambda Web Adapter adds to every request: the event's requestContext, as AWS sent it
+  function requestContext(sourceIp: string): string {
+    return JSON.stringify({ http: { method: 'POST', path: '/api/auth/login', sourceIp } })
+  }
+  function login(sourceIp: string, forwardedFor: string) {
+    return request(server)
+      .post('/api/auth/login')
+      .set('x-amzn-request-context', requestContext(sourceIp))
+      .set('X-Forwarded-For', forwardedFor)
+      .send({ email: 'target@e2e.test', password: 'guess' })
+  }
+  const onLambda = {
+    CLIENT_IP_SOURCE: 'lambda-url',
+    AWS_LAMBDA_RUNTIME_API: '127.0.0.1:9001',
+  } as const
+
+  it('a faked X-Forwarded-For does not get around the login rate limit', async () => {
+    await start(onLambda)
+    // A Function URL passes the client's own X-Forwarded-For through: a new "IP" every time
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await login('198.51.100.1', `203.0.113.${attempt}`).expect(401)
+    }
+    await login('198.51.100.1', '203.0.113.99').expect(429)
+    // Another real client is not affected
+    await login('198.51.100.2', '203.0.113.99').expect(401)
+  })
+
+  it('the audit log records the address AWS saw, not X-Forwarded-For', async () => {
+    await start(onLambda)
+    await login('198.51.100.7', '203.0.113.7').expect(401)
+    const entry = await prisma.auditLog.findFirstOrThrow({ where: { event: 'LOGIN_FAILURE' } })
+    expect(entry.ip).toBe('198.51.100.7')
+  })
+})

@@ -267,6 +267,48 @@ describe('fetchHeadersSafely (fake DNS and fake web)', () => {
   )
 })
 
+// The addresses an attacker would aim at when SecureScan runs on AWS Lambda (phase 7b).
+// None needs a special rule: they are loopback or link-local, which the guard always refuses.
+describe('AWS internal addresses', () => {
+  it.each([
+    // Lambda Runtime API: hands out the next request and its event, on loopback port 9001
+    ['Lambda Runtime API', '127.0.0.1', 'http://127.0.0.1:9001/2018-06-01/runtime/invocation/next'],
+    // EC2 instance metadata service (IMDS): instance details and role credentials
+    ['EC2 metadata', '169.254.169.254', 'http://169.254.169.254/latest/meta-data/iam/'],
+    // Container credentials endpoint: temporary AWS keys for the function's role
+    ['container credentials', '169.254.170.2', 'http://169.254.170.2/v2/credentials/x'],
+  ])('refuses the %s (%s)', async (_name, address, url) => {
+    expect(isBlockedAddress(address)).toBe(true)
+
+    // Written as an IP in the URL
+    const web = fakeWeb()
+    expect(await failureOf(fetchHeadersSafely(url, fakeDns({}).resolve, web.send))).toBe(
+      'NOT_ALLOWED',
+    )
+    // Hidden behind a harmless-looking name on an allowed port
+    const dns = fakeDns({ 'innocent.example': [address] })
+    expect(
+      await failureOf(fetchHeadersSafely('http://innocent.example/', dns.resolve, web.send)),
+    ).toBe('NOT_ALLOWED')
+    // And as the target of a redirect from a public site
+    const redirectDns = fakeDns({ 'public.example': [PUBLIC_V4] })
+    const redirectWeb = fakeWeb({ status: 302, location: `http://${address}/` })
+    expect(
+      await failureOf(
+        fetchHeadersSafely('http://public.example/', redirectDns.resolve, redirectWeb.send),
+      ),
+    ).toBe('NOT_ALLOWED')
+
+    // Nothing was ever sent to the internal address
+    expect(web.targets).toHaveLength(0)
+    expect(redirectWeb.targets.map((target) => target.address)).toEqual([PUBLIC_V4])
+  })
+
+  it('refuses the IPv6 EC2 metadata address (fd00:ec2::254)', () => {
+    expect(isBlockedAddress('fd00:ec2::254')).toBe(true)
+  })
+})
+
 describe('step 4: pinnedLookup', () => {
   it('always answers with the checked address, in both callback forms', () => {
     const lookup = pinnedLookup('example.com', PUBLIC_V4, 4)

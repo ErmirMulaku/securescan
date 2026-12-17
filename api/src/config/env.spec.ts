@@ -16,7 +16,25 @@ describe('parseEnv', () => {
       COOKIE_SECURE: true,
       NODE_ENV: 'development',
       TRUST_PROXY: false,
+      CLIENT_IP_SOURCE: 'connection',
     })
+  })
+
+  it('accepts CLIENT_IP_SOURCE=lambda-url only on AWS Lambda, and only without TRUST_PROXY', () => {
+    const onLambda = { ...validEnv, AWS_LAMBDA_RUNTIME_API: '127.0.0.1:9001' }
+    expect(parseEnv({ ...onLambda, CLIENT_IP_SOURCE: 'lambda-url' }).CLIENT_IP_SOURCE).toBe(
+      'lambda-url',
+    )
+    // Outside Lambda nothing sits in front to overwrite the header: any client could fake it
+    expect(() => parseEnv({ ...validEnv, CLIENT_IP_SOURCE: 'lambda-url' })).toThrow(
+      /CLIENT_IP_SOURCE: lambda-url only works on AWS Lambda/,
+    )
+    expect(() =>
+      parseEnv({ ...onLambda, CLIENT_IP_SOURCE: 'lambda-url', TRUST_PROXY: '1' }),
+    ).toThrow(/TRUST_PROXY: Must be false when CLIENT_IP_SOURCE=lambda-url/)
+    expect(() => parseEnv({ ...validEnv, CLIENT_IP_SOURCE: 'x-forwarded-for' })).toThrow(
+      /CLIENT_IP_SOURCE/,
+    )
   })
 
   it('reads NODE_ENV and refuses unknown values', () => {
