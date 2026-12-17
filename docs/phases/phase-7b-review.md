@@ -210,7 +210,7 @@ Example (limit 5): attempts 1–5 → 401 (wrong password). Attempt 6 → `hits 
   - I ran it 3 more times in a row, and it passed every time.
 - **Lint and types:** oxlint, ESLint, Prettier, `vue-tsc` and `tsc --noEmit` for the API, all clean. `actionlint` passes on the workflow.
   - **A miss in the first 7b commit:** it had a type error in a test file (`lambda-client-ip.spec.ts`, a mock's type). Vitest doesn't type-check, `npm run lint` doesn't run `tsc` on the API, and I hadn't run `tsc` by hand. It's fixed in this amend.
-  - Adding `tsc --noEmit` to the API's `lint` script would catch this in CI. See open questions.
+  - The API's `npm run lint` now runs `tsc --noEmit` as well (decision 5 below), so CI catches this kind of error.
 - **Mutation check:** I broke 12 things on purpose, and the tests caught every one:
   - SSM loading: sending no names, ignoring missing parameters, leaking AWS's message;
   - client IP: allowing `lambda-url` outside Lambda, accepting a non-IP, reading `X-Forwarded-For`;
@@ -233,8 +233,9 @@ Example (limit 5): attempts 1–5 → 401 (wrong password). Attempt 6 → `hits 
 2. **Neon after a pause:** a 2-second idle timeout on Lambda (done above).
 3. **Reviewer gate:** none for now; every push to `main` deploys. The optional part of step 10 in the guide stays for later.
 4. **Phase 7 files:** kept, marked "Superseded by phase 7b".
+5. **Type-checking the API:** `npm run lint` now runs `tsc --noEmit` for the API (`lint:types`), so CI fails on a type error anywhere in `api/`, including test files that the build skips.
+6. **Scan and upload limits:** stay in memory for now.
 
 ## Open questions
 
-1. **Type-check the API in CI.** Add `tsc --noEmit` to the API's `npm run lint` (one line in `api/package.json`), so a type error in a test file fails CI, like the one this amend fixes?
-2. **Scan and upload limits** are still in memory, per instance. They only limit cost for signed-in users, and the database-wide 3-scans-a-day viewer limit is unaffected, so I left them. Move them too, for consistency?
+None.
