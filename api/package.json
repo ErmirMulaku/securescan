@@ -21,6 +21,7 @@
     "lint:oxlint": "oxlint --type-aware --deny-warnings src/ test/",
     "lint:eslint": "eslint . --max-warnings 0 --cache",
     "lint:format": "prettier --check . --ignore-path ../.gitignore --ignore-path ../.prettierignore",
+    "lint:types": "tsc --noEmit",
     "db:migrate": "prisma migrate dev",
     "db:seed": "prisma db seed"
   },
