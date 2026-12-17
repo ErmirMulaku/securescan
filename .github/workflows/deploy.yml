@@ -1,6 +1,6 @@
-# On every push to main: lint and test, then build the image, push it to Artifact Registry and
-# deploy it to Cloud Run. There is no Google Cloud key anywhere: GitHub proves who it is with a
-# short-lived OIDC token (Workload Identity Federation, see docs/deploy.md).
+# On every push to main: lint and test, then build the image, push it to Amazon ECR and update
+# the AWS Lambda function. There is no AWS access key anywhere: GitHub proves who it is with a
+# short-lived OIDC token, and AWS swaps it for a short-lived role session (see docs/deploy.md).
 name: Deploy
 
 on:
@@ -60,7 +60,9 @@ jobs:
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    environment: production
+    # No `environment:` here on purpose. With one, GitHub's OIDC token says
+    # "environment:production" instead of "ref:refs/heads/main", and the AWS trust policy
+    # (docs/deploy.md, step 7) would refuse it. Step 10 of the guide shows how to add both together.
     # Only this job may ask GitHub for an OIDC token
     permissions:
       contents: read
@@ -68,46 +70,54 @@ jobs:
     env:
       # All from GitHub repository variables (Settings → Secrets and variables → Actions →
       # Variables). None of them is secret; none is written in the code.
-      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-      REGION: ${{ vars.GCP_REGION }}
-      REPOSITORY: ${{ vars.ARTIFACT_REPOSITORY }}
-      SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
-      RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      LAMBDA_FUNCTION: ${{ vars.LAMBDA_FUNCTION }}
+      FUNCTION_URL: ${{ vars.FUNCTION_URL }}
     steps:
       - uses: actions/checkout@v4
 
-      # Swaps GitHub's OIDC token for a short-lived Google token of the deployer service account
-      - uses: google-github-actions/auth@v2
+      # Swaps GitHub's OIDC token for a one-hour session of the deploy role. The role's trust
+      # policy only accepts tokens from this repository's main branch.
+      # Third-party actions are pinned to the commit of a release: a tag can be moved, a commit cannot.
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.DEPLOYER_SERVICE_ACCOUNT }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: securescan-deploy-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
 
-      - uses: google-github-actions/setup-gcloud@v2
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
+      # linux/amd64: the function is x86_64. --provenance=false: Lambda only accepts a plain
+      # image manifest, not the multi-part index BuildKit writes when it adds provenance.
       - name: Build and push the image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
-          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE}:${GITHUB_SHA}"
-          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
-          docker build --tag "$IMAGE" .
+          IMAGE="${REGISTRY}/${ECR_REPOSITORY}:${GITHUB_SHA}"
+          docker build --platform linux/amd64 --provenance=false --tag "$IMAGE" .
           docker push "$IMAGE"
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
-      # TRUST_PROXY=1: exactly one trusted proxy (Google's front end) sits before the container.
-      # "true" would trust any X-Forwarded-For value a client sends (see docs/phases/phase-6-review.md).
-      # Secrets come from Secret Manager by name; they never pass through GitHub.
-      - name: Deploy to Cloud Run
+      - name: Update the Lambda function
         run: |
-          gcloud run deploy "$SERVICE" \
-            --project "$PROJECT_ID" \
-            --region "$REGION" \
-            --image "$IMAGE" \
-            --service-account "$RUNTIME_SERVICE_ACCOUNT" \
-            --min-instances 0 \
-            --max-instances 2 \
-            --memory 512Mi \
-            --cpu 1 \
-            --port 8080 \
-            --set-env-vars TRUST_PROXY=1 \
-            --set-secrets DATABASE_URL=database-url:latest,SESSION_SECRET=session-secret:latest \
-            --allow-unauthenticated \
-            --quiet
+          aws lambda update-function-code \
+            --function-name "$LAMBDA_FUNCTION" \
+            --image-uri "$IMAGE" \
+            --output text --query 'LastUpdateStatus'
+          # Waits until the new image is live (uses lambda:GetFunction)
+          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION"
+
+      # The first request after a deploy is a cold start (migrations + Nest start), so a few tries
+      - name: Check /api/health
+        run: |
+          for attempt in 1 2 3 4 5; do
+            status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 \
+              "${FUNCTION_URL%/}/api/health" || true)
+            echo "Attempt $attempt: HTTP $status"
+            if [ "$status" = "200" ]; then exit 0; fi
+            sleep 5
+          done
+          echo "::error::/api/health did not answer 200 after the deploy"
+          exit 1

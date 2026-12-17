@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core'
 import type { NestExpressApplication } from '@nestjs/platform-express'
 import cookieParser from 'cookie-parser'
 import { AppModule } from './app.module.js'
+import { lambdaClientIp } from './common/lambda-client-ip.js'
 import type { Env } from './config/env.js'
 import { securityHeaders } from './security-headers.js'
 
@@ -25,6 +26,9 @@ export async function createApp(env: Env): Promise<NestExpressApplication> {
   // Without a trusted proxy, req.ip is the address that connected to us. With one, Express reads
   // the client address from X-Forwarded-For, trusting only the last TRUST_PROXY hops.
   app.set('trust proxy', env.TRUST_PROXY)
+  // On AWS Lambda the address comes from the Lambda Web Adapter instead (see lambda-client-ip.ts).
+  // Registered before any route, so the rate limits and the audit log see the real client IP.
+  if (env.CLIENT_IP_SOURCE === 'lambda-url') app.use(lambdaClientIp)
 
   for (const middleware of securityHeaders(env)) app.use(middleware)
 

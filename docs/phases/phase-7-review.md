@@ -1,5 +1,7 @@
 # Phase 7 review: deploy to Google Cloud Run
 
+> **Superseded by phase 7b (AWS Lambda).** See [phase-7b-review.md](phase-7b-review.md) and [`docs/deploy.md`](../deploy.md).
+
 **I didn't run any `gcloud` command and didn't create anything in Google Cloud.** This phase is code plus a guide (`docs/deploy.md`) that you follow yourself.
 
 ## What I built

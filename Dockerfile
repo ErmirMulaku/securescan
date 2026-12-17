@@ -18,11 +18,21 @@ RUN npx -w api prisma generate \
  && npm run build-only -w web \
  && npm run build -w api
 
+# ─── Lambda Web Adapter: one small binary, pinned to an exact release and its digest ──────
+# A tag can be moved; the digest cannot. The digest is the multi-platform index of 1.1.0.
+FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 AS lambda-adapter
+
 # ─── Run stage: only what the server needs ─────────────────────────────────────────────────
 FROM node:22-slim AS run
+# AWS_LWA_*: read only by the Lambda Web Adapter. It waits until /api/health answers before
+# Lambda sends the first request (the app listens on PORT, 8080, as everywhere else).
+# CHECKPOINT_DISABLE: the Prisma CLI does not phone home for update checks (nor try to write
+# its cache: on Lambda the file system is read-only).
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \
+    AWS_LWA_READINESS_CHECK_PATH=/api/health \
+    CHECKPOINT_DISABLE=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 WORKDIR /app
 
@@ -50,8 +60,15 @@ COPY --from=build /app/api/dist api/dist
 COPY --from=build /app/web/dist web/dist
 COPY api/docker-start.sh api/
 
+# Lambda starts every executable in /opt/extensions next to the app. The adapter turns each
+# Lambda event into a normal HTTP request to localhost:8080 and the answer back into a Lambda
+# response, so NestJS runs unchanged. Outside Lambda (docker run, CI) nothing starts it: the
+# image behaves exactly as before.
+COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
+
 # Never run as root: if someone breaks into the process, they are an ordinary user who cannot
-# change the system, install tools or rewrite the app's own files (owned by root, read-only here)
+# change the system, install tools or rewrite the app's own files (owned by root, read-only here).
+# Lambda goes further: it runs the image as its own unprivileged user, on a read-only file system.
 USER node
 WORKDIR /app/api
 EXPOSE 8080

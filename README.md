@@ -32,30 +32,35 @@ readable summary, and it is built to be as safe as the advice it gives.
 ```mermaid
 flowchart LR
   browser["Browser"]
+  furl["Lambda Function URL (HTTPS)"]
 
-  subgraph run["Google Cloud Run: one container, one origin"]
+  subgraph lambda["AWS Lambda: one container image, one origin"]
+    adapter["Lambda Web Adapter"]
     vue["Vue 3 app (static files)"]
     api["NestJS API /api"]
     guard["SSRF guard"]
+    adapter --> vue
+    adapter --> api
     api --> guard
   end
 
-  db[("Neon PostgreSQL")]
-  secrets["Secret Manager: DATABASE_URL, SESSION_SECRET"]
+  db[("Neon PostgreSQL (Frankfurt)")]
+  ssm["SSM Parameter Store: DATABASE_URL, SESSION_SECRET"]
   sites["Outside websites"]
-  private["Private networks: 10.x, 127.x, 169.254.169.254, ..."]
+  private["Private and AWS internal: 10.x, 127.0.0.1:9001, 169.254.169.254, 169.254.170.2, ..."]
 
-  browser -- "HTTPS" --> vue
-  browser -- "HTTPS, session cookie" --> api
+  browser -- "HTTPS, session cookie" --> furl
+  furl --> adapter
   api -- "Prisma, TLS" --> db
-  secrets -. "env vars at start" .-> api
+  ssm -. "read at start" .-> api
   guard -- "headers only" --> sites
   guard -. "blocked" .-x private
 ```
 
-The browser only ever talks to one origin, so there is no CORS configuration anywhere. GitHub
-Actions deploys on every push to `main`, after lint, tests and `npm audit` pass, and signs in to
-Google Cloud without a stored key (Workload Identity Federation).
+The browser only ever talks to one origin, so there is no CORS configuration anywhere. The same
+image runs locally with `docker run`; on Lambda the adapter turns each request into a normal HTTP
+call to NestJS. GitHub Actions deploys on every push to `main`, after lint, tests and `npm audit`
+pass, and signs in to AWS without a stored key (GitHub OIDC → a short-lived IAM role).
 
 ## Tech stack
 
@@ -66,7 +71,7 @@ Google Cloud without a stored key (Workload Identity Federation).
 | Database | PostgreSQL 16 through Prisma (Neon in production, Docker locally)                            |
 | Tests    | Vitest (unit, both apps), Supertest (API against a real test database), Playwright (browser) |
 | Linting  | oxlint, ESLint, Prettier                                                                     |
-| Hosting  | Google Cloud Run, Artifact Registry, Secret Manager, GitHub Actions                          |
+| Hosting  | AWS Lambda (Function URL), ECR, SSM Parameter Store, GitHub Actions                          |
 
 ## Run it locally
 
@@ -89,7 +94,7 @@ Open http://localhost:5173 and sign in with a seeded account, or create one on t
 ```sh
 npm run build
 npm run start:prod              # http://127.0.0.1:3000: the app and /api on one origin
-docker build -t securescan .    # the same image Cloud Run runs
+docker build -t securescan .    # the production image (for Lambda: see docs/deploy.md)
 ```
 
 ### Commands
@@ -107,21 +112,21 @@ docker build -t securescan .    # the same image Cloud Run runs
 | `npm run test:e2e`          | Build, then API tests (separate test database) and Playwright against the dev and production servers |
 | `npm run format`            | Format everything with Prettier                                                                      |
 
-Deploying to Google Cloud Run, step by step: [`docs/deploy.md`](docs/deploy.md).
+Deploying to AWS Lambda, step by step: [`docs/deploy.md`](docs/deploy.md).
 
 ## Security
 
-| Threat               | Where it could happen                     | How SecureScan stops it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| -------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **SSRF**             | The scanner fetching URLs                 | Only `http`/`https` on ports 80 and 443, no `user:pass@`. Every DNS answer is checked, and any address that is not public unicast is refused (private, loopback, link-local such as `169.254.169.254`, IPv4-mapped IPv6, …). The connection is pinned to the checked IP, so DNS rebinding cannot swap it. Redirects are followed by hand (at most 3), each one checked again. 5-second timeout, and the body is never read. [`ssrf-guard.ts`](api/src/scanner/ssrf-guard.ts)                                                                                                                      |
-| **XSS**              | Showing scanned headers and package names | No `v-html` anywhere: header values, cookie names and package names are shown as `{{ }}` text, which Vue escapes. A strict CSP (`script-src 'self'`, no inline scripts) blocks injected scripts even if a bug slipped through. [`ScanResultPage.vue`](web/src/pages/ScanResultPage.vue), [`PackageTable.vue`](web/src/components/PackageTable.vue), [`security-headers.ts`](api/src/security-headers.ts)                                                                                                                                                                                          |
-| **CSRF**             | Every form                                | The session cookie is `SameSite=Lax`, so other sites' POSTs arrive without it. Every POST, PATCH and DELETE must also carry an `X-CSRF-Token` header that matches the session (compared in constant time); another site cannot read the token. [`csrf.guard.ts`](api/src/auth/csrf.guard.ts), [`interceptors.ts`](web/src/api/interceptors.ts)                                                                                                                                                                                                                                                    |
-| **Session theft**    | Login                                     | The session id is 32 random bytes in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie: JavaScript cannot read it, and it never goes over plain HTTP. Nothing is stored in `localStorage`. The database keeps only an HMAC of the token, so a database leak gives no usable sessions. A new token on every login (no session fixation), 30-minute idle and 8-hour absolute limits. [`session-cookie.ts`](api/src/auth/session-cookie.ts), [`session.service.ts`](api/src/auth/session.service.ts), [`session-token.ts`](api/src/auth/session-token.ts)                                               |
-| **IDOR**             | `/scans/:id`, `/audits/:id`               | Every lookup filters by `id` **and** `userId` (admins excepted) through one helper. Someone else's record gets the same 404 as one that does not exist, so ids cannot be probed. [`ownership.ts`](api/src/auth/ownership.ts), [`scans.service.ts`](api/src/scans/scans.service.ts), [`audits.service.ts`](api/src/audits/audits.service.ts)                                                                                                                                                                                                                                                       |
-| **Brute force**      | Login                                     | 5 login attempts a minute per IP (3 registrations an hour). Passwords are hashed with argon2id. Unknown emails still run a password check against a dummy hash and get the same message, so response time and text do not reveal who has an account. [`rate-limit.ts`](api/src/common/rate-limit.ts), [`auth.service.ts`](api/src/auth/auth.service.ts), [`password.ts`](api/src/auth/password.ts)                                                                                                                                                                                                |
-| **Open redirect**    | `/login?redirect=`                        | After login the app only goes to a path inside itself. `//evil.example`, `/\evil.example`, `https://…` and tab or newline tricks all fall back to `/`; the browser's own URL parser makes the final decision. [`safeRedirect.ts`](web/src/router/safeRedirect.ts)                                                                                                                                                                                                                                                                                                                                 |
-| **Malicious upload** | npm audit upload                          | Checked in order, after sign-in, CSRF, role and rate limit: size (1 MB, read in memory, never written to disk → 413), JSON (→ 400), then a strict schema (npm audit v2, at most 5000 packages → 400). Only a summary is stored, built with `Object.values`, so a package called `__proto__` stays harmless. Error messages never echo the file. [`audits.controller.ts`](api/src/audits/audits.controller.ts), [`audit-parser.ts`](api/src/audits/audit-parser.ts)                                                                                                                                |
-| **Leaked secrets**   | Code and deploy                           | Every `.env` file is git-ignored and kept out of the Docker image; only `.env.example` files are committed. Production secrets live in Secret Manager, readable only by the app's own service account. GitHub Actions signs in to Google with short-lived tokens (Workload Identity Federation), so no key file exists. The API refuses to start with a missing or short `SESSION_SECRET`, and logs never contain passwords, tokens or session ids. [`.gitignore`](.gitignore), [`.dockerignore`](.dockerignore), [`deploy.yml`](.github/workflows/deploy.yml), [`env.ts`](api/src/config/env.ts) |
+| Threat               | Where it could happen                     | How SecureScan stops it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **SSRF**             | The scanner fetching URLs                 | Only `http`/`https` on ports 80 and 443, no `user:pass@`. Every DNS answer is checked, and any address that is not public unicast is refused (private, loopback, link-local such as `169.254.169.254`, IPv4-mapped IPv6, …), which covers AWS's own internal endpoints too: the Lambda Runtime API on `127.0.0.1:9001` and the credentials endpoint `169.254.170.2`. The connection is pinned to the checked IP, so DNS rebinding cannot swap it. Redirects are followed by hand (at most 3), each one checked again. 5-second timeout, and the body is never read. [`ssrf-guard.ts`](api/src/scanner/ssrf-guard.ts)                                                         |
+| **XSS**              | Showing scanned headers and package names | No `v-html` anywhere: header values, cookie names and package names are shown as `{{ }}` text, which Vue escapes. A strict CSP (`script-src 'self'`, no inline scripts) blocks injected scripts even if a bug slipped through. [`ScanResultPage.vue`](web/src/pages/ScanResultPage.vue), [`PackageTable.vue`](web/src/components/PackageTable.vue), [`security-headers.ts`](api/src/security-headers.ts)                                                                                                                                                                                                                                                                     |
+| **CSRF**             | Every form                                | The session cookie is `SameSite=Lax`, so other sites' POSTs arrive without it. Every POST, PATCH and DELETE must also carry an `X-CSRF-Token` header that matches the session (compared in constant time); another site cannot read the token. [`csrf.guard.ts`](api/src/auth/csrf.guard.ts), [`interceptors.ts`](web/src/api/interceptors.ts)                                                                                                                                                                                                                                                                                                                               |
+| **Session theft**    | Login                                     | The session id is 32 random bytes in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie: JavaScript cannot read it, and it never goes over plain HTTP. Nothing is stored in `localStorage`. The database keeps only an HMAC of the token, so a database leak gives no usable sessions. A new token on every login (no session fixation), 30-minute idle and 8-hour absolute limits. [`session-cookie.ts`](api/src/auth/session-cookie.ts), [`session.service.ts`](api/src/auth/session.service.ts), [`session-token.ts`](api/src/auth/session-token.ts)                                                                                                                          |
+| **IDOR**             | `/scans/:id`, `/audits/:id`               | Every lookup filters by `id` **and** `userId` (admins excepted) through one helper. Someone else's record gets the same 404 as one that does not exist, so ids cannot be probed. [`ownership.ts`](api/src/auth/ownership.ts), [`scans.service.ts`](api/src/scans/scans.service.ts), [`audits.service.ts`](api/src/audits/audits.service.ts)                                                                                                                                                                                                                                                                                                                                  |
+| **Brute force**      | Login                                     | 5 login attempts a minute per IP (3 registrations an hour). On Lambda the IP is the one AWS saw, never a client-supplied `X-Forwarded-For`. Passwords are hashed with argon2id. Unknown emails still run a password check against a dummy hash and get the same message, so response time and text do not reveal who has an account. [`rate-limit.ts`](api/src/common/rate-limit.ts), [`lambda-client-ip.ts`](api/src/common/lambda-client-ip.ts), [`auth.service.ts`](api/src/auth/auth.service.ts), [`password.ts`](api/src/auth/password.ts)                                                                                                                              |
+| **Open redirect**    | `/login?redirect=`                        | After login the app only goes to a path inside itself. `//evil.example`, `/\evil.example`, `https://…` and tab or newline tricks all fall back to `/`; the browser's own URL parser makes the final decision. [`safeRedirect.ts`](web/src/router/safeRedirect.ts)                                                                                                                                                                                                                                                                                                                                                                                                            |
+| **Malicious upload** | npm audit upload                          | Checked in order, after sign-in, CSRF, role and rate limit: size (1 MB, read in memory, never written to disk → 413), JSON (→ 400), then a strict schema (npm audit v2, at most 5000 packages → 400). Only a summary is stored, built with `Object.values`, so a package called `__proto__` stays harmless. Error messages never echo the file. [`audits.controller.ts`](api/src/audits/audits.controller.ts), [`audit-parser.ts`](api/src/audits/audit-parser.ts)                                                                                                                                                                                                           |
+| **Leaked secrets**   | Code and deploy                           | Every `.env` file is git-ignored and kept out of the Docker image; only `.env.example` files are committed. Production secrets live encrypted in SSM Parameter Store, readable only by the function's own role, and never in its environment variables. GitHub Actions signs in to AWS with short-lived tokens (OIDC), so no access key exists. The API refuses to start with a missing or short `SESSION_SECRET`, and logs never contain passwords, tokens or session ids. [`.gitignore`](.gitignore), [`.dockerignore`](.dockerignore), [`deploy.yml`](.github/workflows/deploy.yml), [`ssm-secrets.ts`](api/src/config/ssm-secrets.ts), [`env.ts`](api/src/config/env.ts) |
 
 More hardening: Helmet security headers (CSP, HSTS, `nosniff`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer`, `Permissions-Policy`), a 10 kB JSON-only request body limit, input

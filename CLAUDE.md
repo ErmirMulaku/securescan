@@ -45,7 +45,7 @@ Ermir learns best from simple explanations with small examples, not dense text. 
 | Database | PostgreSQL 16 via Prisma |
 | Local DB | `docker-compose.yml`, port bound to `127.0.0.1` only |
 | Backend tests | Vitest + Supertest |
-| Production | One Google Cloud Run service: NestJS serves the built Vue files and `/api` (phase 7) |
+| Production | One AWS Lambda function (container image + Lambda Web Adapter, Function URL): NestJS serves the built Vue files and `/api` (phase 7b) |
 
 Ports in development: web `5173`, API `3000`, database `5432`, all bound to `127.0.0.1`.
 The Vite dev server proxies `/api` to `http://127.0.0.1:3000`, so the browser always sees **one
