@@ -101,3 +101,18 @@ model AuditLog {
   @@index([at(sort: Desc)])
   @@index([event, at(sort: Desc)])
 }
+
+// Login and register rate-limit counters (phase 7b). Kept in the database, not in memory, so
+// every server instance shares one count and a restart (or a new Lambda instance) does not reset it.
+// `key` is the throttler's SHA-256 of route + client + limit name: no IP address is stored.
+model RateLimitCounter {
+  key          String    @id
+  hits         Int
+  // With a time zone: the counting SQL compares these with the database's now()
+  windowEndsAt DateTime  @db.Timestamptz(3)
+  // Set when the limit is passed: every request is refused until then
+  blockedUntil DateTime? @db.Timestamptz(3)
+
+  // For deleting old rows
+  @@index([windowEndsAt])
+}

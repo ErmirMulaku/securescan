@@ -1,6 +1,8 @@
 import { applyDecorators, Injectable, UseGuards } from '@nestjs/common'
 import { SkipThrottle, ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler'
 import type { AuthContext } from '../auth/auth.types.js'
+import { PrismaService } from '../prisma/prisma.service.js'
+import { RateLimitStorage } from './rate-limit-storage.js'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -15,10 +17,15 @@ const LIMITS = {
 
 export type RateLimitName = keyof typeof LIMITS
 
-// Counters live in memory (one server). Imported once, in AppModule.
-export const RateLimitModule = ThrottlerModule.forRoot({
-  throttlers: Object.entries(LIMITS).map(([name, limit]) => ({ name, ...limit })),
-  errorMessage: 'Too many attempts. Try again later.',
+// Login and register are counted in PostgreSQL (shared by every instance), scans and uploads in
+// memory: see rate-limit-storage.ts. Imported once, in AppModule.
+export const RateLimitModule = ThrottlerModule.forRootAsync({
+  inject: [PrismaService],
+  useFactory: (prisma: PrismaService) => ({
+    throttlers: Object.entries(LIMITS).map(([name, limit]) => ({ name, ...limit })),
+    errorMessage: 'Too many attempts. Try again later.',
+    storage: new RateLimitStorage(prisma),
+  }),
 })
 
 // Counts per signed-in user when there is one, otherwise per IP address. Per user matters for

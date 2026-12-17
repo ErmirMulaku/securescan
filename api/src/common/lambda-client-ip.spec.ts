@@ -1,4 +1,4 @@
-import type { NextFunction, Request, Response } from 'express'
+import type { Request, Response } from 'express'
 import { lambdaClientIp, sourceIpFromRequestContext } from './lambda-client-ip.js'
 
 describe('sourceIpFromRequestContext', () => {
@@ -34,7 +34,7 @@ describe('lambdaClientIp middleware', () => {
       },
     }) as Request
     Object.assign(req, { headers })
-    const next = vi.fn<NextFunction>()
+    const next = vi.fn<() => void>()
     lambdaClientIp(req, {} as Response, next)
     expect(next).toHaveBeenCalledOnce()
     return req.ip

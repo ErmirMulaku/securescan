@@ -25,11 +25,17 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    // Needs `npm run build` first. Migrates the test database, then starts the production server.
-    command: 'npx -w api prisma migrate deploy && npm run start:prod',
+    // Needs `npm run build` first. Migrates the test database, clears the login and register
+    // counters (they live in the database, so they would survive from the last run), then
+    // starts the production server.
+    command: [
+      'npx -w api prisma migrate deploy',
+      `echo 'DELETE FROM "RateLimitCounter";' | npx -w api prisma db execute --stdin`,
+      'npm run start:prod',
+    ].join(' && '),
     cwd: '..',
     url: `${BASE_URL}/api/health`,
-    // Always a fresh server: rate-limit counters start at zero
+    // Always a fresh server: the in-memory scan and upload counters start at zero too
     reuseExistingServer: false,
     env: { PORT: String(PORT), DATABASE_URL: testDatabaseUrl },
     stdout: 'ignore',

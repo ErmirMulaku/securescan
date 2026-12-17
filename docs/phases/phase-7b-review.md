@@ -18,6 +18,8 @@ Replaces phase 7 (Google Cloud Run). The app is the same; only where and how it 
   3. `update-function-code`, then `wait function-updated-v2`.
   4. `/api/health` must answer 200.
 - **`docs/deploy.md`**: rewritten for AWS, 12 steps.
+- **Login and register counters in PostgreSQL** (`api/src/common/rate-limit-storage.ts`, a new `RateLimitCounter` table). All instances share one count, and a restart does not reset it. Scans and uploads stay in memory. Added after your answers to the first review.
+- **A short idle timeout for database connections on Lambda** (`api/src/prisma/pool-config.ts`): 2 seconds instead of pg's 10. Also added after the first review.
 - **Google Cloud removed** from the workflow, README (diagram, stack, security table), `CLAUDE.md`, `.env.example` and `summary.md`. `phase-7-review.md` now starts with "Superseded by phase 7b".
 
 ## How to run it
@@ -36,6 +38,8 @@ Deploying: follow `docs/deploy.md` from step 1. **I ran no `aws` command and cre
 - `api/src/config/ssm-secrets.ts`: loads the two secrets from Parameter Store; every error message is value-free.
 - `api/src/common/lambda-client-ip.ts`: where the client IP comes from on Lambda, and why not `X-Forwarded-For`.
 - `api/src/config/env.ts`: the new `CLIENT_IP_SOURCE` setting and its two safety rules.
+- `api/src/common/rate-limit-storage.ts`: the one SQL statement that counts login and register attempts.
+- `api/src/prisma/pool-config.ts`: the database pool settings, and why idle connections close sooner on Lambda.
 - `Dockerfile` and `api/docker-start.sh`: the adapter, and what happens at a cold start.
 - `docs/deploy.md`, steps 5 and 7: the two IAM roles.
 
@@ -63,6 +67,9 @@ Deploying: follow `docs/deploy.md` from step 1. **I ran no `aws` command and cre
 6. **New dependency: `@aws-sdk/client-ssm`** (required by the prompt).
    - Loaded only when `SSM_PARAMETER_PREFIX` is set (a dynamic `import()`), so local development never loads it.
    - `npm audit --omit=dev`: 0 findings.
+7. **Rate-limit counting changed from a sliding to a fixed window** for login and register.
+   - The library's in-memory store remembers the time of every hit. A database row keeps just a count, the end of the window and the end of a block.
+   - What you'd notice: the same 5 attempts a minute, the 6th refused for a minute. A client could fit up to 10 attempts around a window's edge (5 at its end, 5 at the start of the next), but never more than 5 in the window itself.
 
 ## Security decisions
 
@@ -82,6 +89,14 @@ Deploying: follow `docs/deploy.md` from step 1. **I ran no `aws` command and cre
   - Example: a missing parameter logs `Missing SSM parameters: /securescan/prod/SESSION_SECRET`.
 - **The client IP comes from AWS, not the client** (see "Plan changes" 1).
   - Example: someone sends 100 logins, each with a different `X-Forwarded-For`. After 5 they get `429`, because all 100 have the same `sourceIp`.
+- **Login and register counts shared by every instance.**
+  - Risk: with in-memory counters, every Lambda instance counts on its own and a new instance starts at zero. Up to 10 instances meant up to 50 password guesses a minute, and waiting for an idle instance to be replaced reset its count.
+  - What the code does:
+    - One `INSERT … ON CONFLICT DO UPDATE` statement per attempt, so even parallel requests each get their own count.
+    - The database clock decides when a window ends, so instances with slightly different clocks agree.
+    - Each `${value}` in Prisma's `$queryRaw` tagged template is sent as a query parameter, never pasted into the SQL (the same pattern as the phase 5 advisory lock).
+  - Example: 3 failed logins reach instance A and 2 reach instance B. The next one is refused on both, and still refused after a restart.
+  - Privacy: the table stores the throttler's SHA-256 of route + client + limit name, not the IP address. A test checks this.
 - **SSRF on AWS.** No new rule was needed: the guard already refuses loopback and link-local. New tests prove it for each AWS internal address (see "Review closely").
 
 ## Review closely
@@ -149,9 +164,27 @@ For each of the first three, the tests check it **as an IP in the URL**, **behin
 - I'd estimate **2–4 s** for the first request after a pause. Requests to a warm instance pay none of this.
 - The alternative is running migrations in the deploy job, which would put a database credential in GitHub. I kept the prompt's choice.
 
+**7. The rate-limit SQL** (`DatabaseRateLimitStorage.increment`): one statement does it all.
+- **No row yet:** insert `hits = 1`, with the window ending `ttl` from now.
+- **Blocked** (`blockedUntil` in the future): change nothing, so a blocked client can't push its own count further.
+- **The window is over:** start again at `hits = 1`, with a new window.
+- **Otherwise:** `hits + 1`. If that passes the limit, set `blockedUntil` to `now() + blockDuration`.
+- `RETURNING` gives the count and the seconds left, both worked out by the database.
+
+Example (limit 5): attempts 1–5 → 401 (wrong password). Attempt 6 → `hits = 6`, blocked → 429, with 60 seconds to wait. Attempts during the next minute → 429, and `hits` stays 6. After the block → `hits = 1` again.
+
+**8. What the 2-second idle timeout does, and what it doesn't guarantee.**
+- **The problem:** Lambda freezes the process right after each response. If Neon closes an idle connection during the freeze, the next query on that connection fails.
+- **What it does:** pg closes connections that have been idle for 2 seconds.
+  - If the instance keeps running, it holds no connection for long.
+  - If it is frozen, the 2-second timers run out during the freeze. Node runs expired timers as soon as it wakes, which is usually before the next request reaches the database. So the stale connection is closed instead of used.
+  - A connection that Neon closed cleanly is also noticed on waking. The closing message arrived during the freeze and is handled first. The Prisma adapter catches that error, so it can't crash the process.
+- **What it doesn't guarantee:** a connection dropped *silently* (no closing message), used by a request that arrives in the same instant the instance wakes, could still fail once. Fully ruling that out needs a retry on connection errors; I didn't add one.
+- **The cost:** a request more than 2 seconds after the previous one opens a new TLS connection to Neon, about 20–50 ms in the same region.
+
 ## Test results
 
-- **Unit tests:** 122 web + **219 API** (was 192), all passing. The 27 new tests:
+- **Unit tests:** 122 web + **229 API** (was 192), all passing. The 37 new tests:
   - `ssm-secrets.spec.ts`, 9 tests:
     - no prefix → nothing loaded, AWS never called;
     - one decrypted call with both names;
@@ -160,12 +193,29 @@ For each of the first three, the tests check it **as an IP in the URL**, **behin
   - `lambda-client-ip.spec.ts`, 13 tests: `http.sourceIp` and `identity.sourceIp`; 10 bad inputs (missing, two headers, not JSON, a list of IPs, a hostname…); the middleware ignores `X-Forwarded-For` and gives `undefined` without the header.
   - `env.spec.ts`: `lambda-url` accepted on Lambda; refused outside it; refused together with `TRUST_PROXY`.
   - `ssrf-guard.spec.ts`: the 3 AWS internal IPv4 addresses, each in 3 ways, plus the IPv6 metadata address.
-- **API e2e: 94** (was 92), against the test database:
+  - `rate-limit-storage.spec.ts`, 8 tests: exactly login and register go to the database; scan and upload stay in memory and still block; database rows are read correctly; old rows are deleted at most once an hour, and a failed delete never fails a request.
+  - `pool-config.spec.ts`, 2 tests: 2 seconds on Lambda, pg's 10 seconds elsewhere.
+- **API e2e: 102** (was 92), against the test database:
   - a faked `X-Forwarded-For` doesn't get around the login limit in `lambda-url` mode;
-  - the audit log records `sourceIp`, not the header.
+  - the audit log records `sourceIp`, not the header;
+  - **two servers share one login count** (3 attempts on one, 2 on the other, then 429 on both);
+  - **a restart does not reset the count**;
+  - the table stores a 64-character hash, not the IP;
+  - 20 parallel attempts get the counts 1 to 20, none twice;
+  - a block ends and a new window starts (with a 1-second window);
+  - **on Lambda, an idle connection is gone after 2 seconds** (watched in PostgreSQL's `pg_stat_activity` through a separately named connection). Off Lambda it is still open, which proves the difference.
+  - A new setup file clears the counters before every e2e test. They live in the database now, and would otherwise carry over from one test to the next.
 - **Playwright:** 14 (dev server) + 2 (production build), passing.
-- **Lint and types:** oxlint, ESLint, Prettier and `vue-tsc`, all clean. `actionlint` passes on the workflow.
-- **Mutation check:** I broke 6 safeguards on purpose (sending no names, ignoring missing parameters, leaking AWS's message, allowing `lambda-url` outside Lambda, accepting a non-IP, reading `X-Forwarded-For`). The tests caught every one.
+  - The production run now clears the counters before it starts. It registers a user each time, and the limit is 3 registrations an hour.
+  - I ran it 3 more times in a row, and it passed every time.
+- **Lint and types:** oxlint, ESLint, Prettier, `vue-tsc` and `tsc --noEmit` for the API, all clean. `actionlint` passes on the workflow.
+  - **A miss in the first 7b commit:** it had a type error in a test file (`lambda-client-ip.spec.ts`, a mock's type). Vitest doesn't type-check, `npm run lint` doesn't run `tsc` on the API, and I hadn't run `tsc` by hand. It's fixed in this amend.
+  - Adding `tsc --noEmit` to the API's `lint` script would catch this in CI. See open questions.
+- **Mutation check:** I broke 12 things on purpose, and the tests caught every one:
+  - SSM loading: sending no names, ignoring missing parameters, leaking AWS's message;
+  - client IP: allowing `lambda-url` outside Lambda, accepting a non-IP, reading `X-Forwarded-For`;
+  - rate limits: counting `register` in memory again, never counting past 1, never resetting the window, counting while blocked;
+  - pool: no short timeout on Lambda, a 5-second timeout instead of 2.
 - **The image** (`--platform linux/amd64 --provenance=false`, 599 MB):
   - `docker run`: migrations ran, `/api/health` → `{"ok":true,"db":"up"}`, all security headers present, user `node`, the adapter at `/opt/extensions/lambda-adapter`.
   - **Like Lambda:** read-only file system, `/tmp` only, an unknown user (`993:990`), `HOME` not writable. It still started, migrated and answered health.
@@ -174,14 +224,17 @@ For each of the first three, the tests check it **as an IP in the URL**, **behin
 - **Not tested:** a run through AWS's Lambda Runtime Interface Emulator, which would send a real Function URL event through the adapter. The command was blocked by the permission check in this session, so I didn't retry it. The first real check is step 8 of the guide (`curl …/api/health`), then the "real client IP" check in step 12.
 - **`npm audit --audit-level=high`:** passes. The same 6 low or moderate findings in development tools as in phase 8; 0 in production dependencies.
 - **`git grep`:** no AWS keys, private keys or real `.env` values, and no Google Cloud deploy leftovers. Only the historical phase files and the summary mention Google.
-- **README diagram:** renders without errors with `mermaid` v11; all 43 relative links in the changed docs point to real files.
+- **README diagram:** renders without errors with `mermaid` v11; all relative links in the changed docs point to real files.
+- **New migration:** `20261217…_rate_limits` (one table, one index). It runs on its own at the next cold start, like the others.
+
+## Decisions from the first review
+
+1. **Rate limits:** login and register counters moved to PostgreSQL (done above).
+2. **Neon after a pause:** a 2-second idle timeout on Lambda (done above).
+3. **Reviewer gate:** none for now; every push to `main` deploys. The optional part of step 10 in the guide stays for later.
+4. **Phase 7 files:** kept, marked "Superseded by phase 7b".
 
 ## Open questions
 
-1. **Rate limits on Lambda are weaker than on a server.** Counters live in memory, per instance:
-   - Lambda replaces idle instances, and a replaced instance starts from zero.
-   - Without reserved concurrency (likely on a new account, see step 9), up to 10 instances each count separately.
-   - Moving the login and register counters to PostgreSQL would fix both, with one small table. Worth a follow-up phase?
-2. **Neon from Lambda, after a pause.** A frozen Lambda instance keeps its open database connections. If Neon closed them in the meantime, the first query after a long pause could fail once. Want me to set a short idle timeout on the connection pool, as a small follow-up?
-3. **The reviewer gate** (step 10, optional) needs a change to the trust policy and the workflow together. Do you want it now, or keep "every push to `main` deploys"?
-4. **The phase 7 review and summary** still describe Google Cloud as history, marked "superseded". Keep them, or remove phase 7's files entirely?
+1. **Type-check the API in CI.** Add `tsc --noEmit` to the API's `npm run lint` (one line in `api/package.json`), so a type error in a test file fails CI, like the one this amend fixes?
+2. **Scan and upload limits** are still in memory, per instance. They only limit cost for signed-in users, and the database-wide 3-scans-a-day viewer limit is unaffected, so I left them. Move them too, for consistency?
